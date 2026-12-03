@@ -24,6 +24,7 @@ enum ControlId : int {
     kIdRestartAdminBtn = 2009,
     kIdSaveBtn = 2010,
     kIdCancelBtn = 2011,
+    kIdSnapEdit = 2012,
 };
 
 struct ModifierOption {
@@ -107,7 +108,7 @@ void SettingsWindow::show(HINSTANCE instance) {
         dpi_ = 96;
     }
 
-    RECT desired{0, 0, scale(430), scale(330)};
+    RECT desired{0, 0, scale(430), scale(366)};
     AdjustWindowRectExForDpi(&desired, style, FALSE, ex_style, dpi_);
     const int win_w = desired.right - desired.left;
     const int win_h = desired.bottom - desired.top;
@@ -206,37 +207,42 @@ void SettingsWindow::create_controls() {
 
     y += scale(34);
 
-    // Порог начала движения
-    HWND lbl_thresh = CreateWindowExW(0,
-                                      L"STATIC",
-                                      L"Порог начала движения (px):",
-                                      WS_CHILD | WS_VISIBLE,
-                                      margin,
-                                      y + scale(4),
-                                      scale(215),
-                                      scale(22),
-                                      hwnd_,
-                                      nullptr,
-                                      instance_,
-                                      nullptr);
-    set_font(lbl_thresh, font_);
+    // Числовые поля в пикселях: подпись слева, поле справа
+    auto add_px_row = [&](int id, const wchar_t* text) -> HWND {
+        HWND lbl = CreateWindowExW(0,
+                                   L"STATIC",
+                                   text,
+                                   WS_CHILD | WS_VISIBLE,
+                                   margin,
+                                   y + scale(4),
+                                   scale(260),
+                                   scale(22),
+                                   hwnd_,
+                                   nullptr,
+                                   instance_,
+                                   nullptr);
+        set_font(lbl, font_);
 
-    edit_threshold_ = CreateWindowExW(WS_EX_CLIENTEDGE,
-                                      L"EDIT",
-                                      L"0",
-                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-                                      margin + scale(220),
-                                      y,
-                                      scale(70),
-                                      scale(24),
-                                      hwnd_,
-                                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdThresholdEdit)),
-                                      instance_,
-                                      nullptr);
-    set_font(edit_threshold_, font_);
-    SendMessageW(edit_threshold_, EM_SETLIMITTEXT, 3, 0);
+        HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE,
+                                    L"EDIT",
+                                    L"0",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+                                    margin + scale(265),
+                                    y,
+                                    scale(70),
+                                    scale(24),
+                                    hwnd_,
+                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                    instance_,
+                                    nullptr);
+        set_font(edit, font_);
+        SendMessageW(edit, EM_SETLIMITTEXT, 3, 0);
+        y += scale(36);
+        return edit;
+    };
 
-    y += scale(36);
+    edit_threshold_ = add_px_row(kIdThresholdEdit, L"Порог начала движения (px):");
+    edit_snap_ = add_px_row(kIdSnapEdit, L"Прилипание к краям (px, 0 = выкл.):");
 
     auto add_checkbox = [&](int id, const wchar_t* text) -> HWND {
         HWND cb = CreateWindowExW(0,
@@ -347,8 +353,8 @@ void SettingsWindow::load_values() {
     }
     SendMessageW(combo_modifier_, CB_SETCURSEL, static_cast<WPARAM>(selected), 0);
 
-    const std::wstring threshold_str = std::to_wstring(cfg.drag_threshold_px);
-    SetWindowTextW(edit_threshold_, threshold_str.c_str());
+    SetWindowTextW(edit_threshold_, std::to_wstring(cfg.drag_threshold_px).c_str());
+    SetWindowTextW(edit_snap_, std::to_wstring(cfg.snap_distance_px).c_str());
 
     auto set_check = [](HWND cb, bool checked) {
         SendMessageW(cb, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -369,14 +375,18 @@ void SettingsWindow::save_values() {
         cfg.modifier = kModifierOptions[static_cast<size_t>(sel)].value;
     }
 
-    wchar_t buf[16]{};
-    GetWindowTextW(edit_threshold_, buf, static_cast<int>(std::size(buf)));
-    try {
-        const int parsed = std::stoi(buf);
-        cfg.drag_threshold_px = std::clamp(parsed, 0, 100);
-    } catch (...) {
-        cfg.drag_threshold_px = 0;
-    }
+    // Пустое поле — 0, как и раньше для порога; диапазон тот же, что при чтении config.ini
+    auto read_px = [](HWND edit) -> int32_t {
+        wchar_t buf[16]{};
+        GetWindowTextW(edit, buf, static_cast<int>(std::size(buf)));
+        try {
+            return std::clamp(std::stoi(buf), 0, 100);
+        } catch (...) {
+            return 0;
+        }
+    };
+    cfg.drag_threshold_px = read_px(edit_threshold_);
+    cfg.snap_distance_px = read_px(edit_snap_);
 
     auto is_checked = [](HWND cb) -> bool {
         return SendMessageW(cb, BM_GETCHECK, 0, 0) == BST_CHECKED;

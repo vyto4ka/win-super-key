@@ -46,6 +46,7 @@ private:
 
     HWND combo_modifier_ = nullptr;
     HWND edit_threshold_ = nullptr;
+    HWND edit_snap_ = nullptr;
     HWND chk_enabled_ = nullptr;
     HWND chk_bring_to_front_ = nullptr;
     HWND chk_unmaximize_ = nullptr;
