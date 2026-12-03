@@ -33,9 +33,12 @@ private:
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
     LRESULT handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
+    void create_font();
     void create_controls();
     void load_values();
     void save_values();
+    [[nodiscard]] core::Config read_controls(bool& autostart) const;
+    void write_controls(const core::Config& cfg, bool autostart);
     [[nodiscard]] int scale(int px) const;
 
     SettingsCallbacks callbacks_;

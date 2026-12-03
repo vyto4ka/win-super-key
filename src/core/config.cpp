@@ -123,6 +123,11 @@ Config parse_ini(std::string_view content) {
     Config cfg;
     std::string section;
 
+    // A UTF-8 BOM (PowerShell 5.1, Notepad's "UTF-8 with BOM") would hide the first section header.
+    if (content.starts_with("\xEF\xBB\xBF")) {
+        content.remove_prefix(3);
+    }
+
     size_t pos = 0;
     while (pos < content.size()) {
         size_t eol = content.find('\n', pos);

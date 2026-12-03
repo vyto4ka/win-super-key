@@ -73,6 +73,13 @@ bool Tray::create(HINSTANCE instance) {
         return false;
     }
 
+    // Running elevated, UIPI drops these when they come from Explorer or from a normal second launch:
+    // the icon would not come back after Explorer restarts, and a second launch could not reach us.
+    if (taskbar_created_msg_ != 0) {
+        ChangeWindowMessageFilterEx(hwnd_, taskbar_created_msg_, MSGFLT_ALLOW, nullptr);
+    }
+    ChangeWindowMessageFilterEx(hwnd_, kShowSettingsMsg, MSGFLT_ALLOW, nullptr);
+
     add_notify_icon();
     return icon_added_;
 }

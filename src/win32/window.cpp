@@ -90,6 +90,36 @@ bool is_system_excluded_class(std::string_view cls) {
     return false;
 }
 
+// Mandatory integrity level of a process (SECURITY_MANDATORY_*_RID), or 0 if its token can't be read.
+DWORD integrity_level(HANDLE process) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) {
+        return 0;
+    }
+    DWORD level = 0;
+    alignas(TOKEN_MANDATORY_LABEL) BYTE buf[64]{};  // the label and its one-subauthority SID
+    DWORD size = 0;
+    if (GetTokenInformation(token, TokenIntegrityLevel, buf, sizeof(buf), &size)) {
+        const PSID sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buf)->Label.Sid;
+        level = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1u);
+    }
+    CloseHandle(token);
+    return level;
+}
+
+// UIPI drops our SetWindowPos on a window of a process above our integrity level (an elevated one while we
+// are not, e.g. Task Manager), so grabbing it would only swallow the click. Unknown counts as not above.
+bool is_above_our_integrity(DWORD pid) {
+    static const DWORD ours = integrity_level(GetCurrentProcess());
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) {
+        return false;
+    }
+    const DWORD theirs = integrity_level(process);
+    CloseHandle(process);
+    return ours != 0 && theirs > ours;
+}
+
 bool is_cloaked_window(HWND hwnd) {
     DWORD cloaked = 0;
     const HRESULT hr = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
@@ -168,6 +198,13 @@ HWND find_target_window(POINT cursor, const core::Config& cfg, bool for_resize) 
         if (IsZoomed(hwnd) || (style & WS_THICKFRAME) == 0) {
             return nullptr;
         }
+    } else if (IsZoomed(hwnd) && !cfg.unmaximize_on_drag) {
+        // Can't be dragged; turning it away here lets the click through, also with a drag threshold.
+        return nullptr;
+    }
+
+    if (is_above_our_integrity(pid)) {
+        return nullptr;
     }
 
     if (is_cloaked_window(hwnd)) {

@@ -9,6 +9,15 @@ namespace {
 
 constexpr ULONG_PTR kInjectedExtraInfo = 0x57534B01ULL;
 constexpr WORD kSuppressStartMenuVk = 0xE8;
+constexpr UINT kRehookIntervalMs = 10'000;
+
+// Installs a fresh copy of the hook and drops the old one, which fails harmlessly if Windows already did.
+void rehook(HHOOK& hook, int id, HOOKPROC proc) {
+    if (HHOOK fresh = SetWindowsHookExW(id, proc, nullptr, 0)) {
+        UnhookWindowsHookEx(hook);
+        hook = fresh;
+    }
+}
 
 } // namespace
 
@@ -50,6 +59,8 @@ void Hooks::run(HANDLE ready, bool& installed) {
     MSG msg{};
     // Create this thread's message queue now, so uninstall()'s WM_QUIT can't be posted before it exists.
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    // A callback that runs late gets the hook removed (see below): stay ahead of busy threads.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
     // Low-level hook callbacks are delivered to the thread that installed them, inside its GetMessage.
     HHOOK keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, nullptr, 0);
@@ -58,7 +69,15 @@ void Hooks::run(HANDLE ready, bool& installed) {
     SetEvent(ready);  // From here on install() owns `ready` and `installed` again.
 
     if (keyboard_hook && mouse_hook) {
+        // Windows 7+ silently removes a low-level hook whose callback overran LowLevelHooksTimeout (system
+        // under load, resume from sleep), and nothing reports it. Re-installing now and then brings it back;
+        // no callback can arrive mid-swap, since they are only delivered inside GetMessage.
+        SetTimer(nullptr, 0, kRehookIntervalMs, nullptr);
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (msg.message == WM_TIMER) {
+                rehook(keyboard_hook, WH_KEYBOARD_LL, keyboard_proc);
+                rehook(mouse_hook, WH_MOUSE_LL, mouse_proc);
+            }
         }
     }
 
@@ -219,7 +238,15 @@ LRESULT Hooks::handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info) {
         return 0;
     }
 
-    const core::KeyAction action = state_.on_key(static_cast<uint32_t>(info.vkCode), pressed);
+    const auto vk = static_cast<uint32_t>(info.vkCode);
+    if (pressed && (vk == core::kVkLWin || vk == core::kVkRWin || vk == core::kVkLMenu || vk == core::kVkRMenu)) {
+        // In the hook the OS key state is still the one before this event: a fresh press reads "up",
+        // autorepeat reads "down". Syncing drops a consumed flag left by a release we never saw
+        // (Win+L, secure desktop), which would otherwise swallow this press and its release.
+        sync_modifiers_from_os();
+    }
+
+    const core::KeyAction action = state_.on_key(vk, pressed);
     if (action.cancel_operation) {
         const auto& s = state_.session();
         worker_.schedule_cancel(

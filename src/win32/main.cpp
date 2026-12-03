@@ -38,14 +38,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
     UniqueHandle mutex{};
     for (int attempt = 0; attempt < (is_elevated_restart ? 20 : 1); ++attempt) {
         mutex.handle = CreateMutexW(nullptr, FALSE, kSingleInstanceMutex);
-        if (!mutex.handle) {
-            return 1;
-        }
-        if (GetLastError() != ERROR_ALREADY_EXISTS) {
+        const DWORD error = GetLastError();
+        if (mutex.handle && error != ERROR_ALREADY_EXISTS) {
             break;
         }
-        CloseHandle(mutex.handle);
-        mutex.handle = nullptr;
+        // A normal process may not even open the mutex of an elevated instance: that one is running too.
+        if (!mutex.handle && error != ERROR_ACCESS_DENIED) {
+            return 1;
+        }
+        if (mutex.handle) {
+            CloseHandle(mutex.handle);
+            mutex.handle = nullptr;
+        }
         if (!is_elevated_restart) {
             if (HWND existing = FindWindowW(wsk::win32::kTrayWindowClass, nullptr)) {
                 PostMessageW(existing, wsk::win32::kShowSettingsMsg, 0, 0);

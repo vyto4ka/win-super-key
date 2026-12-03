@@ -166,6 +166,11 @@ void test_config_parse_and_roundtrip() {
     CHECK(invalid.modifier == Modifier::Win);
     CHECK(invalid.enabled == true);
     CHECK(invalid.drag_threshold_px == 0);
+
+    // UTF-8 BOM в начале файла не прячет первую секцию
+    const Config bom = parse_ini("\xEF\xBB\xBF[general]\nmodifier = alt\nenabled = false\n");
+    CHECK(bom.modifier == Modifier::Alt);
+    CHECK(bom.enabled == false);
 }
 
 void test_state_machine() {
@@ -280,6 +285,18 @@ void test_state_machine_second_button_and_lost_release() {
     sm.sync_modifiers(false, false, false, false);
     CHECK(!sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).swallow);
     CHECK(!sm.on_mouse_up(MouseButton::Left).swallow);
+
+    // Отпускание Win потерялось при поглощённом Win (Win+L после перетаскивания). Хук синхронизирует
+    // модификаторы перед нажатием, и следующее нажатие Win с отпусканием проходят штатно
+    sm.on_key(kVkLWin, true);
+    CHECK(sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).try_start_drag);
+    sm.start_drag(42, Point{200, 200}, Rect{100, 100, 500, 400}, false, Modifier::Win);
+    sm.on_mouse_up(MouseButton::Left);
+    sm.sync_modifiers(false, false, false, false);
+    CHECK(!sm.on_key(kVkLWin, true).swallow);
+    const KeyAction after_lost = sm.on_key(kVkLWin, false);
+    CHECK(!after_lost.swallow);
+    CHECK(after_lost.mask_and_release_vk == 0);
 }
 
 void test_state_machine_threshold_and_sync() {

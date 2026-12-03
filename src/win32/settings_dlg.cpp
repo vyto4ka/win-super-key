@@ -87,12 +87,20 @@ void SettingsWindow::show(HINSTANCE instance) {
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     const DWORD ex_style = WS_EX_DLGMODALFRAME;
 
+    // Окно открывается на мониторе под курсором и сразу создаётся там: его DPI, от которого считаются все
+    // размеры ниже, — это DPI монитора, на котором окно создано.
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi);
+
     hwnd_ = CreateWindowExW(ex_style,
                             kSettingsClassName,
                             L"Настройки — win-super-key",
                             style,
-                            CW_USEDEFAULT,
-                            CW_USEDEFAULT,
+                            mi.rcWork.left,
+                            mi.rcWork.top,
                             460,
                             370,
                             nullptr,
@@ -112,22 +120,28 @@ void SettingsWindow::show(HINSTANCE instance) {
     AdjustWindowRectExForDpi(&desired, style, FALSE, ex_style, dpi_);
     const int win_w = desired.right - desired.left;
     const int win_h = desired.bottom - desired.top;
+    SetWindowPos(hwnd_,
+                 nullptr,
+                 mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - win_w) / 2,
+                 mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - win_h) / 2,
+                 win_w,
+                 win_h,
+                 SWP_NOZORDER);
 
-    // Центрируем окно на текущем мониторе
-    POINT cursor{};
-    GetCursorPos(&cursor);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    int pos_x = CW_USEDEFAULT;
-    int pos_y = CW_USEDEFAULT;
-    if (HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-        mon && GetMonitorInfoW(mon, &mi)) {
-        pos_x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - win_w) / 2;
-        pos_y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - win_h) / 2;
+    create_font();
+    create_controls();
+    load_values();
+
+    ShowWindow(hwnd_, SW_SHOWNORMAL);
+    UpdateWindow(hwnd_);
+    SetForegroundWindow(hwnd_);
+}
+
+void SettingsWindow::create_font() {
+    if (font_) {
+        DeleteObject(font_);
+        font_ = nullptr;
     }
-
-    SetWindowPos(hwnd_, nullptr, pos_x, pos_y, win_w, win_h, SWP_NOZORDER);
-
     NONCLIENTMETRICSW ncm{};
     ncm.cbSize = sizeof(ncm);
     if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi_)) {
@@ -148,13 +162,6 @@ void SettingsWindow::show(HINSTANCE instance) {
                             DEFAULT_PITCH | FF_SWISS,
                             L"Segoe UI");
     }
-
-    create_controls();
-    load_values();
-
-    ShowWindow(hwnd_, SW_SHOWNORMAL);
-    UpdateWindow(hwnd_);
-    SetForegroundWindow(hwnd_);
 }
 
 void SettingsWindow::close() {
@@ -341,9 +348,20 @@ void SettingsWindow::create_controls() {
 }
 
 void SettingsWindow::load_values() {
-    const core::Config cfg = callbacks_.get_config ? callbacks_.get_config() : core::Config{};
-    const bool autostart = callbacks_.is_autostart ? callbacks_.is_autostart() : false;
+    write_controls(callbacks_.get_config ? callbacks_.get_config() : core::Config{},
+                   callbacks_.is_autostart ? callbacks_.is_autostart() : false);
+}
 
+void SettingsWindow::save_values() {
+    bool autostart = false;
+    const core::Config cfg = read_controls(autostart);
+    if (callbacks_.on_save) {
+        callbacks_.on_save(cfg, autostart);
+    }
+    close();
+}
+
+void SettingsWindow::write_controls(const core::Config& cfg, bool autostart) {
     int selected = 0;
     for (size_t i = 0; i < kModifierOptions.size(); ++i) {
         if (kModifierOptions[i].value == cfg.modifier) {
@@ -367,7 +385,8 @@ void SettingsWindow::load_values() {
     set_check(chk_autostart_, autostart);
 }
 
-void SettingsWindow::save_values() {
+core::Config SettingsWindow::read_controls(bool& autostart) const {
+    // Fields the window has no controls for (the blacklists) keep their current values.
     core::Config cfg = callbacks_.get_config ? callbacks_.get_config() : core::Config{};
 
     const LRESULT sel = SendMessageW(combo_modifier_, CB_GETCURSEL, 0, 0);
@@ -396,12 +415,8 @@ void SettingsWindow::save_values() {
     cfg.bring_to_front = is_checked(chk_bring_to_front_);
     cfg.unmaximize_on_drag = is_checked(chk_unmaximize_);
     cfg.ignore_fullscreen = is_checked(chk_ignore_fullscreen_);
-    const bool autostart = is_checked(chk_autostart_);
-
-    if (callbacks_.on_save) {
-        callbacks_.on_save(cfg, autostart);
-    }
-    close();
+    autostart = is_checked(chk_autostart_);
+    return cfg;
 }
 
 LRESULT CALLBACK SettingsWindow::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -455,8 +470,32 @@ LRESULT SettingsWindow::handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARA
     case WM_CLOSE:
         close();
         return 0;
+    case WM_DPICHANGED: {
+        // Moved to a monitor with another scale: rebuild the controls at it, keeping what was typed so far.
+        bool autostart = false;
+        const core::Config edited = combo_modifier_ ? read_controls(autostart) : core::Config{};
+        dpi_ = HIWORD(wparam);
+        if (combo_modifier_) {
+            while (HWND child = GetWindow(hwnd, GW_CHILD)) {
+                DestroyWindow(child);
+            }
+            create_font();
+            create_controls();
+            write_controls(edited, autostart);
+        }
+        const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+        SetWindowPos(hwnd,
+                     nullptr,
+                     suggested->left,
+                     suggested->top,
+                     suggested->right - suggested->left,
+                     suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
     case WM_NCDESTROY:
         hwnd_ = nullptr;
+        combo_modifier_ = nullptr;  // a later window's DPI change must not read the destroyed controls
         if (font_) {
             DeleteObject(font_);
             font_ = nullptr;
