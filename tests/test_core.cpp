@@ -1,0 +1,209 @@
+#include "core/config.hpp"
+#include "core/geometry.hpp"
+#include "core/state.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* expr, int line) {
+    if (!cond) {
+        std::cerr << "FAIL at line " << line << ": " << expr << "\n";
+        ++g_failures;
+    }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+
+void test_detect_quadrant() {
+    using namespace wsk::core;
+    const Rect r{100, 200, 500, 600}; // mid = (300, 400)
+
+    CHECK(detect_quadrant(r, Point{100, 200}) == Corner::TopLeft);
+    CHECK(detect_quadrant(r, Point{299, 399}) == Corner::TopLeft);
+    CHECK(detect_quadrant(r, Point{300, 200}) == Corner::TopRight);
+    CHECK(detect_quadrant(r, Point{499, 399}) == Corner::TopRight);
+    CHECK(detect_quadrant(r, Point{100, 400}) == Corner::BottomLeft);
+    CHECK(detect_quadrant(r, Point{299, 599}) == Corner::BottomLeft);
+    CHECK(detect_quadrant(r, Point{300, 400}) == Corner::BottomRight);
+    CHECK(detect_quadrant(r, Point{500, 600}) == Corner::BottomRight);
+}
+
+void test_drag_rect() {
+    using namespace wsk::core;
+    const Rect start{100, 100, 500, 400};
+    const Rect moved = compute_drag_rect(start, Point{200, 200}, Point{250, 170});
+    CHECK(moved == (Rect{150, 70, 550, 370}));
+}
+
+void test_resize_rect_all_corners_and_clamp() {
+    using namespace wsk::core;
+    const Rect start{100, 100, 500, 400}; // 400x300
+    const Size min_sz{160, 100};
+
+    // TopLeft: тянем вверх-влево (расширение)
+    const Rect tl_expand =
+        compute_resize_rect(start, Corner::TopLeft, Point{150, 150}, Point{110, 120}, min_sz);
+    CHECK(tl_expand == (Rect{60, 70, 500, 400}));
+
+    // TopLeft: сильное сжатие — правый и нижний край должны остаться на месте
+    const Rect tl_clamp =
+        compute_resize_rect(start, Corner::TopLeft, Point{150, 150}, Point{900, 900}, min_sz);
+    CHECK(tl_clamp == (Rect{340, 300, 500, 400}));
+    CHECK(tl_clamp.width() == 160);
+    CHECK(tl_clamp.height() == 100);
+
+    // TopRight: сжатие за минимум
+    const Rect tr_clamp =
+        compute_resize_rect(start, Corner::TopRight, Point{450, 150}, Point{0, 900}, min_sz);
+    CHECK(tr_clamp == (Rect{100, 300, 260, 400}));
+
+    // BottomLeft: расширение вниз-влево
+    const Rect bl_expand =
+        compute_resize_rect(start, Corner::BottomLeft, Point{150, 350}, Point{120, 410}, min_sz);
+    CHECK(bl_expand == (Rect{70, 100, 500, 460}));
+
+    // BottomRight: сжатие за минимум
+    const Rect br_clamp =
+        compute_resize_rect(start, Corner::BottomRight, Point{450, 350}, Point{0, 0}, min_sz);
+    CHECK(br_clamp == (Rect{100, 100, 260, 200}));
+}
+
+void test_unmaximize_rect() {
+    using namespace wsk::core;
+    const Rect normal{50, 50, 850, 650}; // 800x600
+    const Rect work{0, 0, 1920, 1040};
+
+    // Центр экрана
+    const Rect center = compute_unmaximize_rect(normal, work, Point{960, 100});
+    CHECK(center.width() == 800);
+    CHECK(center.height() == 600);
+    CHECK(center.left == 560);
+
+    // Левый край — не вылезает за work.left
+    const Rect left_edge = compute_unmaximize_rect(normal, work, Point{10, 10});
+    CHECK(left_edge.left >= work.left);
+    CHECK(left_edge.top >= work.top);
+
+    // Правый край — не вылезает за work.right
+    const Rect right_edge = compute_unmaximize_rect(normal, work, Point{1910, 100});
+    CHECK(right_edge.right <= work.right);
+}
+
+void test_config_parse_and_roundtrip() {
+    using namespace wsk::core;
+
+    const std::string sample =
+        "# comment\r\n"
+        "[general]\r\n"
+        "modifier = lalt\r\n"
+        "enabled = false\r\n"
+        "\r\n"
+        "[behavior]\r\n"
+        "bring_to_front = false\r\n"
+        "unmaximize_on_drag = true\r\n"
+        "ignore_fullscreen = false\r\n"
+        "drag_threshold_px = 6\r\n"
+        "\r\n"
+        "[blacklist]\r\n"
+        "processes = game.exe, OBS64.exe\r\n"
+        "classes = CustomOverlay,  SplashWnd \r\n";
+
+    const Config cfg = parse_ini(sample);
+    CHECK(cfg.modifier == Modifier::LeftAlt);
+    CHECK(cfg.enabled == false);
+    CHECK(cfg.bring_to_front == false);
+    CHECK(cfg.unmaximize_on_drag == true);
+    CHECK(cfg.ignore_fullscreen == false);
+    CHECK(cfg.drag_threshold_px == 6);
+    CHECK(cfg.blacklist_processes.size() == 2);
+    CHECK(is_in_list_case_insensitive(cfg.blacklist_processes, "obs64.exe"));
+    CHECK(!is_in_list_case_insensitive(cfg.blacklist_processes, "notepad.exe"));
+    CHECK(cfg.blacklist_classes.size() == 2);
+
+    const Config roundtrip = parse_ini(serialize_ini(cfg));
+    CHECK(roundtrip == cfg);
+
+    // Невалидные значения откатываются к дефолтам
+    const Config invalid = parse_ini("[general]\nmodifier = bogus\nenabled = maybe\n[behavior]\ndrag_threshold_px = -5\n");
+    CHECK(invalid.modifier == Modifier::Win);
+    CHECK(invalid.enabled == true);
+    CHECK(invalid.drag_threshold_px == 0);
+}
+
+void test_state_machine() {
+    using namespace wsk::core;
+    StateMachine sm;
+
+    // Без зажатого Win клик не перехватывается
+    CHECK(!sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).try_start_drag);
+
+    // Нажатие LWin не поглощается
+    const KeyAction win_down = sm.on_key(kVkLWin, true);
+    CHECK(!win_down.swallow);
+    CHECK(sm.is_modifier_pressed(Modifier::Win));
+
+    // Когда утилита на паузе (enabled=false), захвата нет
+    CHECK(!sm.on_mouse_down(MouseButton::Left, false, Modifier::Win).try_start_drag);
+
+    // Старт drag при активной утилите
+    CHECK(sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).try_start_drag);
+    const bool suppress = sm.start_drag(42, Point{200, 200}, Rect{100, 100, 500, 400}, false, Modifier::Win);
+    CHECK(suppress == true);
+    CHECK(sm.mode() == Mode::Dragging);
+
+    // Отпускание Win во время перетаскивания не прерывает операцию
+    CHECK(!sm.on_key(kVkLWin, false).cancel_operation);
+    CHECK(sm.mode() == Mode::Dragging);
+
+    // Пересчёт координат во время drag
+    const auto moved = sm.compute_target_rect(Point{230, 240});
+    CHECK(moved.has_value());
+    CHECK(*moved == (Rect{130, 140, 530, 440}));
+
+    // Отпускание ПКМ во время drag не завершает drag
+    CHECK(!sm.on_mouse_up(MouseButton::Right).finished);
+    CHECK(sm.mode() == Mode::Dragging);
+
+    // Отпускание ЛКМ завершает drag и поглощается
+    const MouseUpAction up = sm.on_mouse_up(MouseButton::Left);
+    CHECK(up.swallow);
+    CHECK(up.finished);
+    CHECK(sm.mode() == Mode::Idle);
+
+    // Ресайз с Alt не требует подавления меню «Пуск», а Esc отменяет операцию
+    sm.on_key(kVkLMenu, true);
+    CHECK(sm.on_mouse_down(MouseButton::Right, true, Modifier::Alt).try_start_resize);
+    const bool suppress_alt = sm.start_resize(
+        99, Point{450, 350}, Rect{100, 100, 500, 400}, Corner::BottomRight, Size{160, 100}, Modifier::Alt);
+    CHECK(suppress_alt == false);
+    CHECK(sm.mode() == Mode::Resizing);
+
+    const KeyAction esc = sm.on_key(kVkEscape, true);
+    CHECK(esc.swallow);
+    CHECK(esc.cancel_operation);
+    CHECK(sm.mode() == Mode::Idle);
+}
+
+} // namespace
+
+int main() {
+    test_detect_quadrant();
+    test_drag_rect();
+    test_resize_rect_all_corners_and_clamp();
+    test_unmaximize_rect();
+    test_config_parse_and_roundtrip();
+    test_state_machine();
+
+    if (g_failures > 0) {
+        std::cerr << g_failures << " test assertion(s) failed.\n";
+        return EXIT_FAILURE;
+    }
+
+    std::cout << "All core tests passed.\n";
+    return EXIT_SUCCESS;
+}

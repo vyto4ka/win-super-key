@@ -1,0 +1,325 @@
+#include "win32/window.hpp"
+
+#include <dwmapi.h>
+
+#include <algorithm>
+#include <array>
+#include <string>
+#include <string_view>
+
+namespace wsk::win32 {
+
+namespace {
+
+std::string wide_to_utf8(std::wstring_view ws) {
+    if (ws.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8,
+                                           0,
+                                           ws.data(),
+                                           static_cast<int>(ws.size()),
+                                           nullptr,
+                                           0,
+                                           nullptr,
+                                           nullptr);
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8,
+                        0,
+                        ws.data(),
+                        static_cast<int>(ws.size()),
+                        out.data(),
+                        needed,
+                        nullptr,
+                        nullptr);
+    return out;
+}
+
+std::string get_window_class_utf8(HWND hwnd) {
+    wchar_t buf[256]{};
+    const int len = GetClassNameW(hwnd, buf, static_cast<int>(std::size(buf)));
+    if (len <= 0) {
+        return {};
+    }
+    return wide_to_utf8(std::wstring_view(buf, static_cast<size_t>(len)));
+}
+
+std::string get_process_name_utf8(DWORD pid) {
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) {
+        return {};
+    }
+
+    wchar_t path[MAX_PATH * 2]{};
+    DWORD size = static_cast<DWORD>(std::size(path));
+    std::string result;
+    if (QueryFullProcessImageNameW(proc, 0, path, &size) && size > 0) {
+        std::wstring_view full(path, size);
+        const size_t slash = full.find_last_of(L"\\/");
+        if (slash != std::wstring_view::npos) {
+            full.remove_prefix(slash + 1);
+        }
+        result = wide_to_utf8(full);
+    }
+    CloseHandle(proc);
+    return result;
+}
+
+bool is_system_excluded_class(std::string_view cls) {
+    static constexpr std::array<std::string_view, 9> kExcluded = {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "Windows.UI.Core.CoreWindow",
+        "#32768",
+        "MultitaskingViewFrame",
+        "TaskListThumbnailWnd",
+    };
+
+    for (std::string_view item : kExcluded) {
+        if (cls == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_cloaked_window(HWND hwnd) {
+    DWORD cloaked = 0;
+    const HRESULT hr = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    return SUCCEEDED(hr) && cloaked != 0;
+}
+
+bool is_fullscreen_window(HWND hwnd) {
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & WS_CAPTION) == WS_CAPTION) {
+        return false;
+    }
+
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!mon) {
+        return false;
+    }
+
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return false;
+    }
+
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr)) {
+        return false;
+    }
+
+    return wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top &&
+           wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
+}
+
+} // namespace
+
+core::Rect to_core_rect(const RECT& r) {
+    return core::Rect{
+        .left = static_cast<int32_t>(r.left),
+        .top = static_cast<int32_t>(r.top),
+        .right = static_cast<int32_t>(r.right),
+        .bottom = static_cast<int32_t>(r.bottom),
+    };
+}
+
+RECT to_win_rect(const core::Rect& r) {
+    return RECT{
+        static_cast<LONG>(r.left),
+        static_cast<LONG>(r.top),
+        static_cast<LONG>(r.right),
+        static_cast<LONG>(r.bottom),
+    };
+}
+
+HWND find_target_window(POINT cursor, const core::Config& cfg, bool for_resize) {
+    HWND child = WindowFromPoint(cursor);
+    if (!child) {
+        return nullptr;
+    }
+
+    HWND hwnd = GetAncestor(child, GA_ROOT);
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return nullptr;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return nullptr;
+    }
+
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & WS_DISABLED) != 0) {
+        return nullptr;
+    }
+
+    if (for_resize) {
+        if (IsZoomed(hwnd) || (style & WS_THICKFRAME) == 0) {
+            return nullptr;
+        }
+    }
+
+    if (is_cloaked_window(hwnd)) {
+        return nullptr;
+    }
+
+    const std::string cls = get_window_class_utf8(hwnd);
+    if (is_system_excluded_class(cls)) {
+        return nullptr;
+    }
+
+    if (cfg.ignore_fullscreen && is_fullscreen_window(hwnd)) {
+        return nullptr;
+    }
+
+    if (!cfg.blacklist_classes.empty() &&
+        core::is_in_list_case_insensitive(cfg.blacklist_classes, cls)) {
+        return nullptr;
+    }
+
+    if (!cfg.blacklist_processes.empty()) {
+        const std::string proc = get_process_name_utf8(pid);
+        if (!proc.empty() && core::is_in_list_case_insensitive(cfg.blacklist_processes, proc)) {
+            return nullptr;
+        }
+    }
+
+    return hwnd;
+}
+
+core::Rect get_window_rect(HWND hwnd) {
+    RECT r{};
+    if (!GetWindowRect(hwnd, &r)) {
+        return {};
+    }
+    return to_core_rect(r);
+}
+
+core::Rect get_visible_rect(HWND hwnd) {
+    RECT r{};
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) {
+        return to_core_rect(r);
+    }
+    return get_window_rect(hwnd);
+}
+
+core::Size get_min_track_size(HWND hwnd) {
+    MINMAXINFO mmi{};
+    DWORD_PTR result = 0;
+    const LRESULT ok = SendMessageTimeoutW(hwnd,
+                                           WM_GETMINMAXINFO,
+                                           0,
+                                           reinterpret_cast<LPARAM>(&mmi),
+                                           SMTO_ABORTIFHUNG,
+                                           50,
+                                           &result);
+
+    int32_t min_w = 160;
+    int32_t min_h = 100;
+    if (ok != 0) {
+        if (mmi.ptMinTrackSize.x > 0) {
+            min_w = std::max<int32_t>(min_w, static_cast<int32_t>(mmi.ptMinTrackSize.x));
+        }
+        if (mmi.ptMinTrackSize.y > 0) {
+            min_h = std::max<int32_t>(min_h, static_cast<int32_t>(mmi.ptMinTrackSize.y));
+        }
+    }
+    return core::Size{.width = min_w, .height = min_h};
+}
+
+void bring_window_to_front_if_needed(HWND hwnd, const core::Config& cfg) {
+    if (!cfg.bring_to_front) {
+        return;
+    }
+    SetForegroundWindow(hwnd);
+    BringWindowToTop(hwnd);
+}
+
+bool prepare_window_for_drag(HWND hwnd,
+                             POINT cursor,
+                             const core::Config& cfg,
+                             core::Rect& out_start_rect,
+                             bool& out_was_maximized) {
+    out_was_maximized = false;
+
+    if (IsZoomed(hwnd)) {
+        if (!cfg.unmaximize_on_drag) {
+            return false;
+        }
+
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (!GetWindowPlacement(hwnd, &wp)) {
+            return false;
+        }
+
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        core::Rect work_area{};
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            work_area = to_core_rect(mi.rcWork);
+        }
+
+        const core::Rect normal_rect = to_core_rect(wp.rcNormalPosition);
+        const core::Rect target = core::compute_unmaximize_rect(
+            normal_rect, work_area, core::Point{static_cast<int32_t>(cursor.x), static_cast<int32_t>(cursor.y)});
+
+        ShowWindow(hwnd, SW_RESTORE);
+        SetWindowPos(hwnd,
+                     nullptr,
+                     target.left,
+                     target.top,
+                     target.width(),
+                     target.height(),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+
+        out_start_rect = target;
+        out_was_maximized = true;
+    } else {
+        out_start_rect = get_window_rect(hwnd);
+        if (!out_start_rect.is_valid()) {
+            return false;
+        }
+    }
+
+    bring_window_to_front_if_needed(hwnd, cfg);
+    return true;
+}
+
+void apply_window_rect(HWND hwnd, const core::Rect& rect) {
+    if (!IsWindow(hwnd) || !rect.is_valid()) {
+        return;
+    }
+    SetWindowPos(hwnd,
+                 nullptr,
+                 rect.left,
+                 rect.top,
+                 rect.width(),
+                 rect.height(),
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void restore_window_after_cancel(HWND hwnd, const core::Rect& start_rect, bool was_maximized) {
+    if (!IsWindow(hwnd)) {
+        return;
+    }
+    if (start_rect.is_valid()) {
+        apply_window_rect(hwnd, start_rect);
+    }
+    if (was_maximized) {
+        ShowWindow(hwnd, SW_MAXIMIZE);
+    }
+}
+
+} // namespace wsk::win32
