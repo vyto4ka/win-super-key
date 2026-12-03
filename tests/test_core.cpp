@@ -38,6 +38,39 @@ void test_drag_rect() {
     const Rect start{100, 100, 500, 400};
     const Rect moved = compute_drag_rect(start, Point{200, 200}, Point{250, 170});
     CHECK(moved == (Rect{150, 70, 550, 370}));
+
+    // Тот же размер окна — тот же результат, что и без него
+    CHECK(compute_drag_rect(start, Point{200, 200}, Point{250, 170}, Size{400, 300}) == moved);
+
+    // Окно сменило размер на мониторе с другим DPI: центр окна сохраняет смещение от курсора при любом размере,
+    // иначе Windows отдаёт окно обратно прежнему монитору и оно прыгает между двумя DPI
+    const Rect grown = compute_drag_rect(start, Point{200, 200}, Point{250, 170}, Size{600, 450});
+    CHECK(grown == (Rect{50, -5, 650, 445}));
+    const Rect shrunk = compute_drag_rect(start, Point{200, 200}, Point{250, 170}, Size{200, 150});
+    CHECK(shrunk == (Rect{250, 145, 450, 295}));
+}
+
+void test_snap_to_edges() {
+    using namespace wsk::core;
+    const Rect work{0, 0, 1920, 1040};
+    // Невидимые рамки Windows 10/11: слева, справа и снизу по 7 px, сверху 0
+    const Rect margins{7, 0, 7, 7};
+
+    // Видимый левый край в 10 px от края экрана прилипает к нему
+    CHECK(snap_to_edges(Rect{3, 50, 803, 650}, margins, work, 16) == (Rect{-7, 50, 793, 650}));
+    // Дальше порога — не трогаем
+    CHECK(snap_to_edges(Rect{100, 100, 900, 700}, margins, work, 16) == (Rect{100, 100, 900, 700}));
+    // Правый и нижний края с учётом рамок
+    CHECK(snap_to_edges(Rect{1130, 400, 1930, 1050}, margins, work, 16) == (Rect{1127, 397, 1927, 1047}));
+    // Верхний край, рамки сверху нет
+    CHECK(snap_to_edges(Rect{500, 12, 1300, 612}, margins, work, 16) == (Rect{500, 0, 1300, 600}));
+    // distance 0 прилипает только при точном совпадении
+    CHECK(snap_to_edges(Rect{3, 50, 803, 650}, margins, work, 0) == (Rect{3, 50, 803, 650}));
+
+    // Ключ конфига: по умолчанию 16, 0 выключает, мусор откатывается к умолчанию
+    CHECK(Config{}.snap_distance_px == 16);
+    CHECK(parse_ini("[behavior]\nsnap_distance_px = 0\n").snap_distance_px == 0);
+    CHECK(parse_ini("[behavior]\nsnap_distance_px = abc\n").snap_distance_px == 16);
 }
 
 void test_resize_rect_all_corners_and_clamp() {
@@ -284,6 +317,7 @@ void test_state_machine_threshold_and_sync() {
 int main() {
     test_detect_quadrant();
     test_drag_rect();
+    test_snap_to_edges();
     test_resize_rect_all_corners_and_clamp();
     test_unmaximize_rect();
     test_config_parse_and_roundtrip();

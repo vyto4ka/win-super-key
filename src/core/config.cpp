@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <sstream>
 
 namespace wsk::core {
 
@@ -182,6 +181,10 @@ Config parse_ini(std::string_view content) {
                 if (const auto px = parse_int(value)) {
                     cfg.drag_threshold_px = std::clamp(*px, 0, 100);
                 }
+            } else if (key == "snap_distance_px") {
+                if (const auto px = parse_int(value)) {
+                    cfg.snap_distance_px = std::clamp(*px, 0, 100);
+                }
             }
         } else if (section == "blacklist") {
             if (key == "processes") {
@@ -196,20 +199,22 @@ Config parse_ini(std::string_view content) {
 }
 
 std::string serialize_ini(const Config& config) {
-    std::ostringstream out;
-    out << "[general]\n"
-        << "# Модификатор: win | lwin | rwin | alt | lalt\n"
-        << "modifier = " << modifier_to_string(config.modifier) << "\n"
-        << "enabled = " << (config.enabled ? "true" : "false") << "\n\n"
-        << "[behavior]\n"
-        << "bring_to_front = " << (config.bring_to_front ? "true" : "false") << "\n"
-        << "unmaximize_on_drag = " << (config.unmaximize_on_drag ? "true" : "false") << "\n"
-        << "ignore_fullscreen = " << (config.ignore_fullscreen ? "true" : "false") << "\n"
-        << "drag_threshold_px = " << config.drag_threshold_px << "\n\n"
-        << "[blacklist]\n"
-        << "processes = " << join_csv(config.blacklist_processes) << "\n"
-        << "classes = " << join_csv(config.blacklist_classes) << "\n";
-    return out.str();
+    // Plain concatenation, not std::ostringstream: iostreams bloat the static exe by ~100 KB.
+    const auto flag = [](bool value) { return std::string(value ? "true" : "false"); };
+    return "[general]\n"
+           "# Модификатор: win | lwin | rwin | alt | lalt\n"
+           "modifier = " + std::string(modifier_to_string(config.modifier)) + "\n"
+           "enabled = " + flag(config.enabled) + "\n\n"
+           "[behavior]\n"
+           "bring_to_front = " + flag(config.bring_to_front) + "\n"
+           "unmaximize_on_drag = " + flag(config.unmaximize_on_drag) + "\n"
+           "ignore_fullscreen = " + flag(config.ignore_fullscreen) + "\n"
+           "drag_threshold_px = " + std::to_string(config.drag_threshold_px) + "\n"
+           "# Прилипание к краям экрана при перетаскивании, в пикселях (0 = выключено)\n"
+           "snap_distance_px = " + std::to_string(config.snap_distance_px) + "\n\n"
+           "[blacklist]\n"
+           "processes = " + join_csv(config.blacklist_processes) + "\n"
+           "classes = " + join_csv(config.blacklist_classes) + "\n";
 }
 
 bool is_in_list_case_insensitive(const std::vector<std::string>& list, std::string_view value) {

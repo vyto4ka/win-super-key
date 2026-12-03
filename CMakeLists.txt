@@ -7,6 +7,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(WSK_BUILD_TESTS "Build unit tests for platform-independent core" ON)
 
+if(MSVC)
+    # Size over speed: the hooks do trivial work, and the exe links the CRT statically.
+    string(REPLACE "/O2" "/O1" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
 add_library(win_super_key_core STATIC
     src/core/config.cpp
     src/core/geometry.cpp

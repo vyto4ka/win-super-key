@@ -6,7 +6,6 @@
 
 #include <windows.h>
 
-#include <future>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -33,7 +32,7 @@ private:
     static LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam);
 
-    void run(std::promise<bool>& installed);
+    void run(HANDLE ready, bool& installed);
 
     LRESULT handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info);
     LRESULT handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info);

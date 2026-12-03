@@ -1,6 +1,7 @@
 #include "core/geometry.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace wsk::core {
 
@@ -23,15 +24,50 @@ Corner detect_quadrant(const Rect& visible, Point cursor) {
     return Corner::BottomRight;
 }
 
-Rect compute_drag_rect(const Rect& start_rect, Point start_cursor, Point current_cursor) {
-    const int32_t dx = current_cursor.x - start_cursor.x;
-    const int32_t dy = current_cursor.y - start_cursor.y;
+Rect compute_drag_rect(const Rect& start_rect, Point start_cursor, Point current_cursor, Size current_size) {
+    const int32_t start_w = start_rect.width();
+    const int32_t start_h = start_rect.height();
+    const int32_t w = current_size.width > 0 ? current_size.width : start_w;
+    const int32_t h = current_size.height > 0 ? current_size.height : start_h;
+
+    // The window's centre keeps its offset from the cursor, whatever the size. Windows picks the DPI of a
+    // programmatically moved window by the monitor holding most of it; rescaling around a size-independent
+    // centre cannot hand that majority back, so the window does not bounce between two DPIs.
+    const int64_t left = current_cursor.x +
+                         (static_cast<int64_t>(start_rect.left) + start_rect.right - 2LL * start_cursor.x - w) / 2;
+    const int64_t top = current_cursor.y +
+                        (static_cast<int64_t>(start_rect.top) + start_rect.bottom - 2LL * start_cursor.y - h) / 2;
+    return Rect{.left = static_cast<int32_t>(left),
+                .top = static_cast<int32_t>(top),
+                .right = static_cast<int32_t>(left + w),
+                .bottom = static_cast<int32_t>(top + h)};
+}
+
+Rect snap_to_edges(const Rect& rect, const Rect& frame_margins, const Rect& area, int32_t distance) {
+    const int32_t visible_left = rect.left + frame_margins.left;
+    const int32_t visible_top = rect.top + frame_margins.top;
+    const int32_t visible_right = rect.right - frame_margins.right;
+    const int32_t visible_bottom = rect.bottom - frame_margins.bottom;
+
+    int32_t dx = 0;
+    if (std::abs(visible_left - area.left) <= distance) {
+        dx = area.left - visible_left;
+    } else if (std::abs(visible_right - area.right) <= distance) {
+        dx = area.right - visible_right;
+    }
+
+    int32_t dy = 0;
+    if (std::abs(visible_top - area.top) <= distance) {
+        dy = area.top - visible_top;
+    } else if (std::abs(visible_bottom - area.bottom) <= distance) {
+        dy = area.bottom - visible_bottom;
+    }
 
     return Rect{
-        .left = start_rect.left + dx,
-        .top = start_rect.top + dy,
-        .right = start_rect.right + dx,
-        .bottom = start_rect.bottom + dy,
+        .left = rect.left + dx,
+        .top = rect.top + dy,
+        .right = rect.right + dx,
+        .bottom = rect.bottom + dy,
     };
 }
 

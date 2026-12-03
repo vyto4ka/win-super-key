@@ -4,9 +4,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
-#include <fstream>
 #include <iterator>
-#include <sstream>
 #include <string>
 
 namespace wsk::win32 {
@@ -18,28 +16,28 @@ constexpr wchar_t kRunValueName[] = L"win-super-key";
 
 } // namespace
 
-std::filesystem::path get_executable_path() {
+std::wstring get_executable_path() {
     wchar_t buf[MAX_PATH * 2]{};
     const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
     if (len == 0) {
         return {};
     }
-    return std::filesystem::path(std::wstring(buf, len));
+    return std::wstring(buf, len);
 }
 
-std::filesystem::path get_config_path() {
-    const auto exe_dir = get_executable_path().parent_path();
-    const auto portable = exe_dir / L"config.ini";
-    std::error_code ec;
-    if (std::filesystem::exists(portable, ec)) {
+std::wstring get_config_path() {
+    const std::wstring exe = get_executable_path();
+    // Everything up to and including the last separator; empty if there is none.
+    const std::wstring portable = exe.substr(0, exe.find_last_of(L"\\/") + 1) + L"config.ini";
+    if (GetFileAttributesW(portable.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return portable;
     }
 
     PWSTR appdata = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata)) && appdata) {
-        std::filesystem::path dir = std::filesystem::path(appdata) / L"win-super-key";
+        const std::wstring path = std::wstring(appdata) + L"\\win-super-key\\config.ini";
         CoTaskMemFree(appdata);
-        return dir / L"config.ini";
+        return path;
     }
     if (appdata) {
         CoTaskMemFree(appdata);
@@ -48,35 +46,55 @@ std::filesystem::path get_config_path() {
     return portable;
 }
 
-core::Config load_or_create_config(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in.is_open()) {
+// Win32 file I/O instead of iostreams: they drag ~100 KB of locale machinery into the static exe.
+core::Config load_or_create_config(const std::wstring& path) {
+    HANDLE file = CreateFileW(path.c_str(),
+                              GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr,
+                              OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL,
+                              nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
         core::Config defaults;
-        save_config(path, defaults);
+        // Only a missing file gets defaults written; a locked or unreadable one must not be overwritten.
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            save_config(path, defaults);
+        }
         return defaults;
     }
 
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return core::parse_ini(ss.str());
+    std::string data;
+    char buf[4096];
+    DWORD read = 0;
+    while (ReadFile(file, buf, sizeof(buf), &read, nullptr) && read > 0) {
+        data.append(buf, read);
+    }
+    CloseHandle(file);
+    return core::parse_ini(data);
 }
 
-bool save_config(const std::filesystem::path& path, const core::Config& cfg) {
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
+bool save_config(const std::wstring& path, const core::Config& cfg) {
+    if (const size_t slash = path.find_last_of(L"\\/"); slash != std::wstring::npos) {
+        // Creates every missing directory on the way; an existing one is fine.
+        SHCreateDirectoryExW(nullptr, path.substr(0, slash).c_str(), nullptr);
     }
 
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
+    HANDLE file =
+        CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
         return false;
     }
     const std::string data = core::serialize_ini(cfg);
-    out.write(data.data(), static_cast<std::streamsize>(data.size()));
-    return out.good();
+    DWORD written = 0;
+    const bool ok = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
+                    written == data.size();
+    CloseHandle(file);
+    return ok;
 }
 
-void open_file_in_editor(const std::filesystem::path& path) {
+void open_file_in_editor(const std::wstring& path) {
     ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
@@ -127,7 +145,7 @@ bool set_autostart_enabled(bool enable) {
 
     LONG status = ERROR_SUCCESS;
     if (enable) {
-        const std::wstring quoted = L"\"" + get_executable_path().wstring() + L"\"";
+        const std::wstring quoted = L"\"" + get_executable_path() + L"\"";
         const DWORD bytes = static_cast<DWORD>((quoted.size() + 1) * sizeof(wchar_t));
         status = RegSetValueExW(
             key, kRunValueName, 0, REG_SZ, reinterpret_cast<const BYTE*>(quoted.c_str()), bytes);

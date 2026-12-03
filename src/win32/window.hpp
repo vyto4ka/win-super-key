@@ -36,6 +36,13 @@ std::optional<WINDOWPLACEMENT> begin_window_operation(HWND hwnd,
 
 void apply_window_rect(HWND hwnd, const core::Rect& rect);
 
+// Moves (never resizes) a dragged window, snapping it to the work-area edges of the cursor's monitor.
+void drag_window(HWND hwnd,
+                 const core::Rect& start_rect,
+                 core::Point start_cursor,
+                 core::Point cursor,
+                 int32_t snap_distance);
+
 void restore_window_after_cancel(HWND hwnd,
                                  const core::Rect& start_rect,
                                  bool was_maximized,

@@ -40,9 +40,16 @@ enum class Corner {
 
 [[nodiscard]] Corner detect_quadrant(const Rect& visible, Point cursor);
 
+// current_size is the window's size now, if it changed mid-drag (it rescaled itself on a monitor with
+// another DPI): the window then keeps its centre's offset from the cursor. Empty means "same as start_rect".
 [[nodiscard]] Rect compute_drag_rect(const Rect& start_rect,
                                      Point start_cursor,
-                                     Point current_cursor);
+                                     Point current_cursor,
+                                     Size current_size = {});
+
+// Shifts rect so that a visible edge within `distance` of an edge of `area` lands exactly on it.
+// frame_margins holds, per side, how far the visible frame sits inside rect (Windows' invisible borders).
+[[nodiscard]] Rect snap_to_edges(const Rect& rect, const Rect& frame_margins, const Rect& area, int32_t distance);
 
 [[nodiscard]] Rect compute_resize_rect(const Rect& start_rect,
                                        Corner corner,

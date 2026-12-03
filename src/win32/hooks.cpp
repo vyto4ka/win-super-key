@@ -27,10 +27,17 @@ bool Hooks::install() {
     }
 
     instance_ = this;
-    std::promise<bool> installed;
-    std::future<bool> result = installed.get_future();
-    thread_ = std::thread([this, &installed] { run(installed); });
-    if (result.get()) {
+    // A Win32 event rather than std::promise, which drags std::exception_ptr into the static exe.
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ready) {
+        instance_ = nullptr;
+        return false;
+    }
+    bool installed = false;
+    thread_ = std::thread([this, ready, &installed] { run(ready, installed); });
+    WaitForSingleObject(ready, INFINITE);
+    CloseHandle(ready);
+    if (installed) {
         return true;
     }
 
@@ -39,7 +46,7 @@ bool Hooks::install() {
     return false;
 }
 
-void Hooks::run(std::promise<bool>& installed) {
+void Hooks::run(HANDLE ready, bool& installed) {
     MSG msg{};
     // Create this thread's message queue now, so uninstall()'s WM_QUIT can't be posted before it exists.
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
@@ -47,7 +54,8 @@ void Hooks::run(std::promise<bool>& installed) {
     // Low-level hook callbacks are delivered to the thread that installed them, inside its GetMessage.
     HHOOK keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, nullptr, 0);
     HHOOK mouse_hook = keyboard_hook ? SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, nullptr, 0) : nullptr;
-    installed.set_value(keyboard_hook != nullptr && mouse_hook != nullptr);
+    installed = keyboard_hook != nullptr && mouse_hook != nullptr;
+    SetEvent(ready);  // From here on install() owns `ready` and `installed` again.
 
     if (keyboard_hook && mouse_hook) {
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -290,9 +298,8 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
                 state_.reset_operation();
                 return 0;
             }
-            if (const auto target = state_.compute_target_rect(cursor)) {
-                worker_.schedule_rect(hwnd, *target);
-            }
+            const auto& s = state_.session();
+            worker_.schedule_drag(hwnd, s.start_rect, s.start_cursor, cursor, config_.snap_distance_px);
             return 0;
         }
 
@@ -308,7 +315,10 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
             return 0;
         }
 
-        if (action.target_rect.has_value()) {
+        if (state_.mode() == core::Mode::Dragging) {
+            const auto& s = state_.session();
+            worker_.schedule_drag(hwnd, s.start_rect, s.start_cursor, cursor, config_.snap_distance_px);
+        } else if (action.target_rect.has_value()) {
             worker_.schedule_rect(hwnd, *action.target_rect);
         }
         return 0;

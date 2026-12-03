@@ -24,6 +24,7 @@ struct Config {
     bool unmaximize_on_drag = true;
     bool ignore_fullscreen = true;
     int32_t drag_threshold_px = 0;
+    int32_t snap_distance_px = 16;
 
     std::vector<std::string> blacklist_processes;
     std::vector<std::string> blacklist_classes;

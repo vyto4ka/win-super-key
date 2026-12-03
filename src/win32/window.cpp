@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 
@@ -304,6 +305,36 @@ RECT to_workspace_rect(HWND hwnd, const core::Rect& rect) {
     return out;
 }
 
+HMONITOR monitor_of(const core::Rect& rect) {
+    const RECT r = to_win_rect(rect);
+    return MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+}
+
+core::Rect offset(const core::Rect& r, int32_t dx, int32_t dy) {
+    return core::Rect{.left = r.left + dx, .top = r.top + dy, .right = r.right + dx, .bottom = r.bottom + dy};
+}
+
+// How far [lo, hi) has to move to contain v.
+int32_t distance_to_contain(int32_t v, int32_t lo, int32_t hi) {
+    return v < lo ? v - lo : (v >= hi ? v - hi + 1 : 0);
+}
+
+// Moves rect by up to (dx, dy): as far as it stays on `monitor`, the one holding most of it.
+// shortcut: the binary search assumes the monitor changes once along the way, true for any sane layout.
+core::Rect offset_on_monitor(const core::Rect& rect, int32_t dx, int32_t dy, HMONITOR monitor) {
+    const int32_t n = std::max(std::abs(dx), std::abs(dy));
+    if (n == 0 || monitor_of(offset(rect, dx, dy)) == monitor) {
+        return offset(rect, dx, dy);
+    }
+    int32_t ok = 0;
+    int32_t bad = n;
+    while (bad - ok > 1) {
+        const int32_t mid = ok + (bad - ok) / 2;
+        (monitor_of(offset(rect, dx * mid / n, dy * mid / n)) == monitor ? ok : bad) = mid;
+    }
+    return offset(rect, dx * ok / n, dy * ok / n);
+}
+
 } // namespace
 
 std::optional<WINDOWPLACEMENT> begin_window_operation(HWND hwnd,
@@ -352,6 +383,51 @@ void apply_window_rect(HWND hwnd, const core::Rect& rect) {
                  rect.width(),
                  rect.height(),
                  SWP_NOZORDER | SWP_NOACTIVATE | (responds(hwnd) ? 0 : SWP_ASYNCWINDOWPOS));
+}
+
+void drag_window(HWND hwnd,
+                 const core::Rect& start_rect,
+                 core::Point start_cursor,
+                 core::Point cursor,
+                 int32_t snap_distance) {
+    if (!IsWindow(hwnd)) {
+        return;
+    }
+    // Its current size, not start_rect's: on a monitor with another DPI the window rescales itself,
+    // and forcing the old size back would undo that on every mouse move.
+    const core::Rect now = get_window_rect(hwnd);
+    core::Rect target =
+        core::compute_drag_rect(start_rect, start_cursor, cursor, core::Size{now.width(), now.height()});
+
+    // A window that shrank around its centre can leave the cursor outside it. Pull it back under the cursor,
+    // but only as far as the same monitor keeps most of it: handing it over would rescale it straight back.
+    const HMONITOR monitor = monitor_of(target);
+    target = offset_on_monitor(target, 0, distance_to_contain(cursor.y, target.top, target.bottom), monitor);
+    target = offset_on_monitor(target, distance_to_contain(cursor.x, target.left, target.right), 0, monitor);
+
+    if (snap_distance > 0 && now.is_valid()) {
+        const core::Rect visible = get_visible_rect(hwnd);
+        const core::Rect margins{
+            .left = visible.left - now.left,
+            .top = visible.top - now.top,
+            .right = now.right - visible.right,
+            .bottom = now.bottom - visible.bottom,
+        };
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(MonitorFromPoint(POINT{cursor.x, cursor.y}, MONITOR_DEFAULTTONEAREST), &mi)) {
+            const int32_t distance = MulDiv(snap_distance, static_cast<int>(GetDpiForWindow(hwnd)), 96);
+            target = core::snap_to_edges(target, margins, to_core_rect(mi.rcWork), distance);
+        }
+    }
+
+    SetWindowPos(hwnd,
+                 nullptr,
+                 target.left,
+                 target.top,
+                 0,
+                 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | (responds(hwnd) ? 0 : SWP_ASYNCWINDOWPOS));
 }
 
 void restore_window_after_cancel(HWND hwnd,
