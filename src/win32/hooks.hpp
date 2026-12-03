@@ -31,7 +31,11 @@ private:
     LRESULT handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info);
     LRESULT handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info);
 
+    void sync_modifiers_from_os();
+    bool begin_drag_on_window(HWND hwnd, POINT pt);
+    bool begin_resize_on_window(HWND hwnd, POINT pt);
     void suppress_start_menu();
+    void replay_mouse_click(core::MouseButton button);
 
     static Hooks* instance_;
 

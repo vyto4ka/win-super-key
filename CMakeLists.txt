@@ -30,6 +30,7 @@ if(WIN32)
         src/win32/window.cpp
         src/win32/worker.cpp
         src/win32/tray.cpp
+        src/win32/settings_dlg.cpp
         src/win32/system.cpp
         assets/app.rc
     )
@@ -41,6 +42,7 @@ if(WIN32)
         shell32
         ole32
         advapi32
+        comctl32
         gdi32
     )
 

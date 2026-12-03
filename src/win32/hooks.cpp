@@ -73,6 +73,14 @@ void Hooks::set_enabled(bool enabled) {
     }
 }
 
+void Hooks::sync_modifiers_from_os() {
+    const bool lwin = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0;
+    const bool rwin = (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+    const bool lalt = (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0;
+    const bool ralt = (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
+    state_.sync_modifiers(lwin, rwin, lalt, ralt);
+}
+
 void Hooks::suppress_start_menu() {
     std::array<INPUT, 2> inputs{};
     inputs[0].type = INPUT_KEYBOARD;
@@ -85,6 +93,61 @@ void Hooks::suppress_start_menu() {
     inputs[1].ki.dwExtraInfo = kInjectedExtraInfo;
 
     SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+}
+
+void Hooks::replay_mouse_click(core::MouseButton button) {
+    std::array<INPUT, 2> inputs{};
+    inputs[0].type = INPUT_MOUSE;
+    inputs[0].mi.dwFlags =
+        (button == core::MouseButton::Left) ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_RIGHTDOWN;
+    inputs[0].mi.dwExtraInfo = kInjectedExtraInfo;
+
+    inputs[1].type = INPUT_MOUSE;
+    inputs[1].mi.dwFlags =
+        (button == core::MouseButton::Left) ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_RIGHTUP;
+    inputs[1].mi.dwExtraInfo = kInjectedExtraInfo;
+
+    SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+}
+
+bool Hooks::begin_drag_on_window(HWND hwnd, POINT pt) {
+    core::Rect start_rect{};
+    bool was_maximized = false;
+    if (!prepare_window_for_drag(hwnd, pt, config_, start_rect, was_maximized)) {
+        return false;
+    }
+
+    const core::Point cursor{static_cast<int32_t>(pt.x), static_cast<int32_t>(pt.y)};
+    const bool suppress = state_.start_drag(
+        reinterpret_cast<uintptr_t>(hwnd), cursor, start_rect, was_maximized, config_.modifier);
+    if (suppress) {
+        suppress_start_menu();
+    }
+    return true;
+}
+
+bool Hooks::begin_resize_on_window(HWND hwnd, POINT pt) {
+    const core::Rect start_rect = get_window_rect(hwnd);
+    const core::Rect visible_rect = get_visible_rect(hwnd);
+    if (!start_rect.is_valid() || !visible_rect.is_valid()) {
+        return false;
+    }
+
+    const core::Point cursor{static_cast<int32_t>(pt.x), static_cast<int32_t>(pt.y)};
+    const core::Corner corner = core::detect_quadrant(visible_rect, cursor);
+    const core::Size min_size = get_min_track_size(hwnd);
+    bring_window_to_front_if_needed(hwnd, config_);
+
+    const bool suppress = state_.start_resize(reinterpret_cast<uintptr_t>(hwnd),
+                                              cursor,
+                                              start_rect,
+                                              corner,
+                                              min_size,
+                                              config_.modifier);
+    if (suppress) {
+        suppress_start_menu();
+    }
+    return true;
 }
 
 LRESULT CALLBACK Hooks::keyboard_proc(int code, WPARAM wparam, LPARAM lparam) {
@@ -103,9 +166,11 @@ LRESULT CALLBACK Hooks::keyboard_proc(int code, WPARAM wparam, LPARAM lparam) {
 LRESULT CALLBACK Hooks::mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
     if (code == HC_ACTION && instance_ && lparam != 0) {
         const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
-        const LRESULT res = instance_->handle_mouse(wparam, *info);
-        if (res != 0) {
-            return res;
+        if (info->dwExtraInfo != kInjectedExtraInfo) {
+            const LRESULT res = instance_->handle_mouse(wparam, *info);
+            if (res != 0) {
+                return res;
+            }
         }
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
@@ -137,7 +202,10 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
     switch (wparam) {
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
-        const auto button = (wparam == WM_LBUTTONDOWN) ? core::MouseButton::Left : core::MouseButton::Right;
+        sync_modifiers_from_os();
+
+        const auto button =
+            (wparam == WM_LBUTTONDOWN) ? core::MouseButton::Left : core::MouseButton::Right;
         const core::MouseDownAction decision =
             state_.on_mouse_down(button, config_.enabled, config_.modifier);
 
@@ -146,20 +214,12 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
             if (!hwnd) {
                 return 0;
             }
-            core::Rect start_rect{};
-            bool was_maximized = false;
-            if (!prepare_window_for_drag(hwnd, info.pt, config_, start_rect, was_maximized)) {
-                return 0;
+            if (config_.drag_threshold_px > 0) {
+                state_.start_pending(
+                    button, reinterpret_cast<uintptr_t>(hwnd), cursor, config_.drag_threshold_px);
+                return 1;
             }
-            const bool suppress = state_.start_drag(reinterpret_cast<uintptr_t>(hwnd),
-                                                    cursor,
-                                                    start_rect,
-                                                    was_maximized,
-                                                    config_.modifier);
-            if (suppress) {
-                suppress_start_menu();
-            }
-            return 1;
+            return begin_drag_on_window(hwnd, info.pt) ? 1 : 0;
         }
 
         if (decision.try_start_resize) {
@@ -167,32 +227,18 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
             if (!hwnd) {
                 return 0;
             }
-            const core::Rect start_rect = get_window_rect(hwnd);
-            const core::Rect visible_rect = get_visible_rect(hwnd);
-            if (!start_rect.is_valid() || !visible_rect.is_valid()) {
-                return 0;
+            if (config_.drag_threshold_px > 0) {
+                state_.start_pending(
+                    button, reinterpret_cast<uintptr_t>(hwnd), cursor, config_.drag_threshold_px);
+                return 1;
             }
-
-            const core::Corner corner = core::detect_quadrant(visible_rect, cursor);
-            const core::Size min_size = get_min_track_size(hwnd);
-            bring_window_to_front_if_needed(hwnd, config_);
-
-            const bool suppress = state_.start_resize(reinterpret_cast<uintptr_t>(hwnd),
-                                                      cursor,
-                                                      start_rect,
-                                                      corner,
-                                                      min_size,
-                                                      config_.modifier);
-            if (suppress) {
-                suppress_start_menu();
-            }
-            return 1;
+            return begin_resize_on_window(hwnd, info.pt) ? 1 : 0;
         }
         return 0;
     }
 
     case WM_MOUSEMOVE: {
-        if (!state_.is_active()) {
+        if (!state_.is_tracking()) {
             return 0;
         }
 
@@ -202,16 +248,45 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
             return 0;
         }
 
-        if (const auto target = state_.compute_target_rect(cursor)) {
-            worker_.schedule_rect(hwnd, *target);
+        const core::MouseMoveAction action = state_.on_mouse_move(cursor);
+        if (action.activate_drag) {
+            const POINT start_pt{state_.session().start_cursor.x, state_.session().start_cursor.y};
+            if (!begin_drag_on_window(hwnd, start_pt)) {
+                state_.reset_operation();
+                return 0;
+            }
+            if (const auto target = state_.compute_target_rect(cursor)) {
+                worker_.schedule_rect(hwnd, *target);
+            }
+            return 0;
+        }
+
+        if (action.activate_resize) {
+            const POINT start_pt{state_.session().start_cursor.x, state_.session().start_cursor.y};
+            if (!begin_resize_on_window(hwnd, start_pt)) {
+                state_.reset_operation();
+                return 0;
+            }
+            if (const auto target = state_.compute_target_rect(cursor)) {
+                worker_.schedule_rect(hwnd, *target);
+            }
+            return 0;
+        }
+
+        if (action.target_rect.has_value()) {
+            worker_.schedule_rect(hwnd, *action.target_rect);
         }
         return 0;
     }
 
     case WM_LBUTTONUP:
     case WM_RBUTTONUP: {
-        const auto button = (wparam == WM_LBUTTONUP) ? core::MouseButton::Left : core::MouseButton::Right;
+        const auto button =
+            (wparam == WM_LBUTTONUP) ? core::MouseButton::Left : core::MouseButton::Right;
         const core::MouseUpAction action = state_.on_mouse_up(button);
+        if (action.replay_click) {
+            replay_mouse_click(button);
+        }
         return action.swallow ? 1 : 0;
     }
 

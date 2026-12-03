@@ -1,4 +1,5 @@
 #include "win32/tray.hpp"
+#include "win32/resource.hpp"
 
 #include <iterator>
 
@@ -6,11 +7,11 @@ namespace wsk::win32 {
 
 namespace {
 
-constexpr wchar_t kTrayWindowClass[] = L"WinSuperKeyTrayWindow";
 constexpr UINT kTrayCallbackMsg = WM_APP + 1;
 constexpr UINT kTrayIconId = 1;
 
 enum MenuCommand : UINT {
+    kCmdOpenSettings = 1000,
     kCmdToggleEnabled = 1001,
     kCmdToggleAutostart = 1002,
     kCmdOpenConfig = 1003,
@@ -18,6 +19,17 @@ enum MenuCommand : UINT {
     kCmdRestartAdmin = 1005,
     kCmdExit = 1006,
 };
+
+HICON load_tray_icon(HINSTANCE instance, UINT res_id) {
+    const int cx = GetSystemMetrics(SM_CXSMICON);
+    const int cy = GetSystemMetrics(SM_CYSMICON);
+    HICON icon = static_cast<HICON>(
+        LoadImageW(instance, MAKEINTRESOURCEW(res_id), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR));
+    if (!icon) {
+        icon = LoadIconW(nullptr, IDI_APPLICATION);
+    }
+    return icon;
+}
 
 } // namespace
 
@@ -30,6 +42,9 @@ Tray::~Tray() {
 bool Tray::create(HINSTANCE instance) {
     instance_ = instance;
     taskbar_created_msg_ = RegisterWindowMessageW(L"TaskbarCreated");
+
+    icon_active_ = load_tray_icon(instance_, IDI_APP_ICON);
+    icon_paused_ = load_tray_icon(instance_, IDI_APP_PAUSED);
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -68,6 +83,14 @@ void Tray::destroy() {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
+    if (icon_active_) {
+        DestroyIcon(icon_active_);
+        icon_active_ = nullptr;
+    }
+    if (icon_paused_) {
+        DestroyIcon(icon_paused_);
+        icon_paused_ = nullptr;
+    }
 }
 
 void Tray::add_notify_icon() {
@@ -77,8 +100,7 @@ void Tray::add_notify_icon() {
     nid_.uID = kTrayIconId;
     nid_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid_.uCallbackMessage = kTrayCallbackMsg;
-    nid_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    update_tooltip();
+    update_state();
 
     icon_added_ = (Shell_NotifyIconW(NIM_ADD, &nid_) != FALSE);
 }
@@ -90,10 +112,11 @@ void Tray::remove_notify_icon() {
     }
 }
 
-void Tray::update_tooltip() {
+void Tray::update_state() {
     const bool enabled = callbacks_.is_enabled ? callbacks_.is_enabled() : true;
     const wchar_t* tip = enabled ? L"win-super-key (активно)" : L"win-super-key (пауза)";
     lstrcpynW(nid_.szTip, tip, static_cast<int>(std::size(nid_.szTip)));
+    nid_.hIcon = enabled ? icon_active_ : icon_paused_;
     if (icon_added_) {
         Shell_NotifyIconW(NIM_MODIFY, &nid_);
     }
@@ -109,6 +132,9 @@ void Tray::show_context_menu() {
     const bool autostart = callbacks_.is_autostart ? callbacks_.is_autostart() : false;
     const bool elevated = callbacks_.is_elevated ? callbacks_.is_elevated() : false;
 
+    AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"Настройки...");
+    SetMenuDefaultItem(menu, kCmdOpenSettings, FALSE);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : MF_UNCHECKED), kCmdToggleEnabled, L"Включено");
     AppendMenuW(menu,
                 MF_STRING | (autostart ? MF_CHECKED : MF_UNCHECKED),
@@ -129,17 +155,22 @@ void Tray::show_context_menu() {
     POINT pt{};
     GetCursorPos(&pt);
     SetForegroundWindow(hwnd_);
-    const UINT cmd = static_cast<UINT>(
-        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr));
+    const UINT cmd = static_cast<UINT>(TrackPopupMenu(
+        menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr));
     DestroyMenu(menu);
     PostMessageW(hwnd_, WM_NULL, 0, 0);
 
     switch (cmd) {
+    case kCmdOpenSettings:
+        if (callbacks_.on_open_settings) {
+            callbacks_.on_open_settings();
+        }
+        break;
     case kCmdToggleEnabled:
         if (callbacks_.on_toggle_enabled) {
             callbacks_.on_toggle_enabled();
         }
-        update_tooltip();
+        update_state();
         break;
     case kCmdToggleAutostart:
         if (callbacks_.on_toggle_autostart) {
@@ -155,7 +186,7 @@ void Tray::show_context_menu() {
         if (callbacks_.on_reload_config) {
             callbacks_.on_reload_config();
         }
-        update_tooltip();
+        update_state();
         break;
     case kCmdRestartAdmin:
         if (callbacks_.on_restart_as_admin) {
@@ -193,9 +224,16 @@ LRESULT Tray::handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
             show_context_menu();
         } else if (lparam == WM_LBUTTONDBLCLK) {
-            if (callbacks_.on_open_config) {
-                callbacks_.on_open_config();
+            if (callbacks_.on_open_settings) {
+                callbacks_.on_open_settings();
             }
+        }
+        return 0;
+    }
+
+    if (msg == kShowSettingsMsg) {
+        if (callbacks_.on_open_settings) {
+            callbacks_.on_open_settings();
         }
         return 0;
     }

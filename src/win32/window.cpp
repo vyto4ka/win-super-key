@@ -241,8 +241,8 @@ void bring_window_to_front_if_needed(HWND hwnd, const core::Config& cfg) {
     if (!cfg.bring_to_front) {
         return;
     }
+    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     SetForegroundWindow(hwnd);
-    BringWindowToTop(hwnd);
 }
 
 bool prepare_window_for_drag(HWND hwnd,

@@ -1,3 +1,7 @@
 #include <winresrc.h>
+#include "../src/win32/resource.hpp"
+
+IDI_APP_ICON ICON "app.ico"
+IDI_APP_PAUSED ICON "app_paused.ico"
 
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "app.manifest"

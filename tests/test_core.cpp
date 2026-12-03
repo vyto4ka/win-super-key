@@ -189,6 +189,36 @@ void test_state_machine() {
     CHECK(sm.mode() == Mode::Idle);
 }
 
+void test_state_machine_threshold_and_sync() {
+    using namespace wsk::core;
+    StateMachine sm;
+
+    // Синхронизация модификаторов (сброс залипшего Win после UAC/Win+L)
+    sm.on_key(kVkLWin, true);
+    CHECK(sm.is_modifier_pressed(Modifier::Win));
+    sm.sync_modifiers(false, false, false, false);
+    CHECK(!sm.is_modifier_pressed(Modifier::Win));
+
+    // Порог drag_threshold_px = 5: короткий клик без сдвига должен переиграться
+    sm.sync_modifiers(true, false, false, false);
+    sm.start_pending(MouseButton::Left, 77, Point{100, 100}, 5);
+    CHECK(sm.mode() == Mode::PendingDrag);
+    CHECK(!sm.on_mouse_move(Point{103, 104}).activate_drag);
+
+    const MouseUpAction short_click = sm.on_mouse_up(MouseButton::Left);
+    CHECK(short_click.swallow);
+    CHECK(!short_click.finished);
+    CHECK(short_click.replay_click);
+    CHECK(sm.mode() == Mode::Idle);
+
+    // Сдвиг >= порога активирует ресайз
+    sm.start_pending(MouseButton::Right, 88, Point{200, 200}, 5);
+    CHECK(sm.mode() == Mode::PendingResize);
+    const MouseMoveAction crossed = sm.on_mouse_move(Point{205, 200});
+    CHECK(crossed.activate_resize);
+    CHECK(!crossed.activate_drag);
+}
+
 } // namespace
 
 int main() {
@@ -198,6 +228,7 @@ int main() {
     test_unmaximize_rect();
     test_config_parse_and_roundtrip();
     test_state_machine();
+    test_state_machine_threshold_and_sync();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test assertion(s) failed.\n";

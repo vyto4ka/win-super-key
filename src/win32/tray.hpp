@@ -7,9 +7,13 @@
 
 namespace wsk::win32 {
 
+inline constexpr wchar_t kTrayWindowClass[] = L"WinSuperKeyTrayWindow";
+inline constexpr UINT kShowSettingsMsg = WM_APP + 2;
+
 struct TrayCallbacks {
     std::function<bool()> is_enabled;
     std::function<void()> on_toggle_enabled;
+    std::function<void()> on_open_settings;
     std::function<bool()> is_autostart;
     std::function<void()> on_toggle_autostart;
     std::function<void()> on_open_config;
@@ -29,7 +33,7 @@ public:
 
     [[nodiscard]] bool create(HINSTANCE instance);
     void destroy();
-    void update_tooltip();
+    void update_state();
 
 private:
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -42,6 +46,8 @@ private:
     TrayCallbacks callbacks_;
     HINSTANCE instance_ = nullptr;
     HWND hwnd_ = nullptr;
+    HICON icon_active_ = nullptr;
+    HICON icon_paused_ = nullptr;
     UINT taskbar_created_msg_ = 0;
     NOTIFYICONDATAW nid_{};
     bool icon_added_ = false;
