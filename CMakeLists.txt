@@ -41,6 +41,15 @@ if(WIN32)
         assets/app.rc
     )
 
+    # The VERSIONINFO block in assets/app.rc takes the version from here.
+    file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/version.h CONTENT [[
+#define WSK_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define WSK_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define WSK_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define WSK_VERSION_STR "@PROJECT_VERSION@"
+]] @ONLY)
+    target_include_directories(win-super-key PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+
     target_link_libraries(win-super-key PRIVATE
         win_super_key_core
         user32
