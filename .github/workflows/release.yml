@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Determine tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Prepare release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\Release\win-super-key.exe dist\win-super-key.exe
+          $hash = (Get-FileHash dist\win-super-key.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  win-super-key.exe" | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $notes = @"
+          Релиз утилиты win-super-key $tag для Windows 10/11 (x64).
+
+          ## Возможности
+          - Перемещение окна из любой точки: зажатый Win + ЛКМ.
+          - Изменение размера окна по сетке 2x2: зажатый Win + ПКМ (выбранный квадрант определяет угол, который свободно тянется в любую сторону с защитой минимального размера).
+          - Отмена текущей операции с возвратом исходного положения и размера по клавише Esc.
+          - Подавление случайного открытия меню «Пуск» при перехваченном клике без нарушения штатных сочетаний Win+...
+          - Восстановление максимизированного окна под курсором при Win + ЛКМ (Win + ПКМ на максимизированных окнах игнорируется).
+          - Двухпоточная схема с коалесингом координат (плавная работа на мышках 1000+ Гц) и поддержка Per-Monitor DPI Aware V2.
+          - Иконка в системном трее (отдельные состояния для активного режима и паузы), нативное окно настроек, автозапуск и файл конфигурации config.ini (AppData или portable-режим рядом с .exe).
+          - Пункт перезапуска от имени администратора для работы с elevated-окнами.
+
+          ## Установка и запуск
+          Скачайте win-super-key.exe и запустите. Установка и дополнительные библиотеки не требуются.
+          "@
+          gh release create $tag dist\win-super-key.exe dist\SHA256SUMS.txt `
+            --title "win-super-key $tag" `
+            --notes $notes
