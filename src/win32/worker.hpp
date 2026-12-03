@@ -5,9 +5,11 @@
 #include <windows.h>
 
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <variant>
 
 namespace wsk::win32 {
 
@@ -19,29 +21,38 @@ public:
     Worker(const Worker&) = delete;
     Worker& operator=(const Worker&) = delete;
 
+    void schedule_begin(HWND hwnd, const std::optional<core::Rect>& unmaximize_to, bool raise);
     void schedule_rect(HWND hwnd, const core::Rect& rect);
     void schedule_cancel(HWND hwnd, const core::Rect& start_rect, bool was_maximized);
     void stop();
 
 private:
-    struct PendingMove {
+    struct BeginJob {
+        HWND hwnd = nullptr;
+        std::optional<core::Rect> unmaximize_to;
+        bool raise = false;
+    };
+
+    struct MoveJob {
         HWND hwnd = nullptr;
         core::Rect rect{};
     };
 
-    struct PendingCancel {
+    struct CancelJob {
         HWND hwnd = nullptr;
         core::Rect start_rect{};
         bool was_maximized = false;
     };
+
+    using Job = std::variant<BeginJob, MoveJob, CancelJob>;
 
     void run();
 
     std::mutex mutex_;
     std::condition_variable cv_;
     bool stop_requested_ = false;
-    std::optional<PendingMove> pending_move_;
-    std::optional<PendingCancel> pending_cancel_;
+    // Jobs run in order; consecutive moves collapse into the latest one.
+    std::deque<Job> jobs_;
     std::thread thread_;
 };
 

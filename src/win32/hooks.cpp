@@ -22,36 +22,50 @@ Hooks::~Hooks() {
 }
 
 bool Hooks::install() {
-    if (keyboard_hook_ || mouse_hook_) {
+    if (thread_.joinable()) {
         return true;
     }
 
     instance_ = this;
-    keyboard_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, nullptr, 0);
-    if (!keyboard_hook_) {
-        instance_ = nullptr;
-        return false;
+    std::promise<bool> installed;
+    std::future<bool> result = installed.get_future();
+    thread_ = std::thread([this, &installed] { run(installed); });
+    if (result.get()) {
+        return true;
     }
 
-    mouse_hook_ = SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, nullptr, 0);
-    if (!mouse_hook_) {
-        UnhookWindowsHookEx(keyboard_hook_);
-        keyboard_hook_ = nullptr;
-        instance_ = nullptr;
-        return false;
+    thread_.join();
+    instance_ = nullptr;
+    return false;
+}
+
+void Hooks::run(std::promise<bool>& installed) {
+    MSG msg{};
+    // Create this thread's message queue now, so uninstall()'s WM_QUIT can't be posted before it exists.
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+    // Low-level hook callbacks are delivered to the thread that installed them, inside its GetMessage.
+    HHOOK keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, nullptr, 0);
+    HHOOK mouse_hook = keyboard_hook ? SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, nullptr, 0) : nullptr;
+    installed.set_value(keyboard_hook != nullptr && mouse_hook != nullptr);
+
+    if (keyboard_hook && mouse_hook) {
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        }
     }
 
-    return true;
+    if (mouse_hook) {
+        UnhookWindowsHookEx(mouse_hook);
+    }
+    if (keyboard_hook) {
+        UnhookWindowsHookEx(keyboard_hook);
+    }
 }
 
 void Hooks::uninstall() {
-    if (mouse_hook_) {
-        UnhookWindowsHookEx(mouse_hook_);
-        mouse_hook_ = nullptr;
-    }
-    if (keyboard_hook_) {
-        UnhookWindowsHookEx(keyboard_hook_);
-        keyboard_hook_ = nullptr;
+    if (thread_.joinable()) {
+        PostThreadMessageW(GetThreadId(thread_.native_handle()), WM_QUIT, 0, 0);
+        thread_.join();
     }
     state_.reset_all();
     if (instance_ == this) {
@@ -60,6 +74,7 @@ void Hooks::uninstall() {
 }
 
 void Hooks::update_config(const core::Config& config) {
+    std::lock_guard<std::mutex> lock(mutex_);
     config_ = config;
     if (!config_.enabled) {
         state_.reset_operation();
@@ -67,6 +82,7 @@ void Hooks::update_config(const core::Config& config) {
 }
 
 void Hooks::set_enabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
     config_.enabled = enabled;
     if (!enabled) {
         state_.reset_operation();
@@ -81,7 +97,7 @@ void Hooks::sync_modifiers_from_os() {
     state_.sync_modifiers(lwin, rwin, lalt, ralt);
 }
 
-void Hooks::mask_and_release_win_key(WORD win_vk) {
+void Hooks::mask_and_release_modifier(WORD vk) {
     std::array<INPUT, 3> inputs{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = kSuppressStartMenuVk;
@@ -93,8 +109,9 @@ void Hooks::mask_and_release_win_key(WORD win_vk) {
     inputs[1].ki.dwExtraInfo = kInjectedExtraInfo;
 
     inputs[2].type = INPUT_KEYBOARD;
-    inputs[2].ki.wVk = win_vk;
-    inputs[2].ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
+    inputs[2].ki.wVk = vk;
+    // LWin, RWin and RAlt are extended keys; LAlt is not.
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP | (vk == VK_LMENU ? 0 : KEYEVENTF_EXTENDEDKEY);
     inputs[2].ki.dwExtraInfo = kInjectedExtraInfo;
 
     SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
@@ -115,12 +132,23 @@ void Hooks::replay_mouse_click(core::MouseButton button) {
     SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
 }
 
+void Hooks::start_window_operation(HWND hwnd, const std::optional<core::Rect>& unmaximize_to) {
+    // Unmaximize and raise send messages to hwnd and would hang this hook on a frozen window.
+    worker_.schedule_begin(hwnd, unmaximize_to, config_.bring_to_front);
+    if (config_.bring_to_front) {
+        // Stays here, where it always ran: it doesn't wait on hwnd's thread, and the foreground-lock
+        // rules it is subject to were only ever exercised from the input thread.
+        SetForegroundWindow(hwnd);
+    }
+}
+
 bool Hooks::begin_drag_on_window(HWND hwnd, POINT pt) {
     core::Rect start_rect{};
     bool was_maximized = false;
-    if (!prepare_window_for_drag(hwnd, pt, config_, start_rect, was_maximized)) {
+    if (!compute_drag_start(hwnd, pt, config_, start_rect, was_maximized)) {
         return false;
     }
+    start_window_operation(hwnd, was_maximized ? std::optional<core::Rect>(start_rect) : std::nullopt);
 
     const core::Point cursor{static_cast<int32_t>(pt.x), static_cast<int32_t>(pt.y)};
     state_.start_drag(
@@ -138,7 +166,7 @@ bool Hooks::begin_resize_on_window(HWND hwnd, POINT pt) {
     const core::Point cursor{static_cast<int32_t>(pt.x), static_cast<int32_t>(pt.y)};
     const core::Corner corner = core::detect_quadrant(visible_rect, cursor);
     const core::Size min_size = get_min_track_size(hwnd);
-    bring_window_to_front_if_needed(hwnd, config_);
+    start_window_operation(hwnd, std::nullopt);
 
     state_.start_resize(reinterpret_cast<uintptr_t>(hwnd),
                         cursor,
@@ -176,6 +204,7 @@ LRESULT CALLBACK Hooks::mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
 }
 
 LRESULT Hooks::handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info) {
+    std::lock_guard<std::mutex> lock(mutex_);
     const bool pressed = (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN);
     const bool released = (wparam == WM_KEYUP || wparam == WM_SYSKEYUP);
     if (!pressed && !released) {
@@ -189,13 +218,14 @@ LRESULT Hooks::handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info) {
             reinterpret_cast<HWND>(s.window_id), s.start_rect, s.was_maximized);
     }
     if (action.mask_and_release_vk != 0) {
-        mask_and_release_win_key(static_cast<WORD>(action.mask_and_release_vk));
+        mask_and_release_modifier(static_cast<WORD>(action.mask_and_release_vk));
     }
 
     return action.swallow ? 1 : 0;
 }
 
 LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
+    std::lock_guard<std::mutex> lock(mutex_);
     const core::Point cursor{
         .x = static_cast<int32_t>(info.pt.x),
         .y = static_cast<int32_t>(info.pt.y),
@@ -210,6 +240,9 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
             (wparam == WM_LBUTTONDOWN) ? core::MouseButton::Left : core::MouseButton::Right;
         const core::MouseDownAction decision =
             state_.on_mouse_down(button, config_.enabled, config_.modifier);
+        if (decision.swallow) {
+            return 1;
+        }
 
         if (decision.try_start_drag) {
             HWND hwnd = find_target_window(info.pt, config_, false);

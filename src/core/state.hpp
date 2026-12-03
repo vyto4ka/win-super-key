@@ -46,6 +46,7 @@ struct KeyAction {
 struct MouseDownAction {
     bool try_start_drag = false;
     bool try_start_resize = false;
+    bool swallow = false;
 };
 
 struct MouseMoveAction {
@@ -74,7 +75,7 @@ public:
     void sync_modifiers(bool lwin, bool rwin, bool lalt, bool ralt);
 
     KeyAction on_key(uint32_t vk, bool pressed);
-    MouseDownAction on_mouse_down(MouseButton button, bool enabled, Modifier active_modifier) const;
+    MouseDownAction on_mouse_down(MouseButton button, bool enabled, Modifier active_modifier);
 
     void start_pending(MouseButton button, uintptr_t window_id, Point cursor, int32_t threshold_px);
 
@@ -100,7 +101,8 @@ public:
     void reset_all();
 
 private:
-    [[nodiscard]] bool uses_win_modifier(Modifier mod) const;
+    void consume_modifier(Modifier mod);
+    [[nodiscard]] bool& swallow_up(MouseButton button);
 
     Mode mode_ = Mode::Idle;
     ActiveSession session_{};
@@ -110,6 +112,10 @@ private:
     bool lalt_down_ = false;
     bool ralt_down_ = false;
     bool win_consumed_ = false;
+    bool alt_consumed_ = false;
+    // We swallowed this button's press, so its release must be swallowed too.
+    bool swallow_left_up_ = false;
+    bool swallow_right_up_ = false;
 };
 
 } // namespace wsk::core

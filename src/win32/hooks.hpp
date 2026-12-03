@@ -6,6 +6,11 @@
 
 #include <windows.h>
 
+#include <future>
+#include <mutex>
+#include <optional>
+#include <thread>
+
 namespace wsk::win32 {
 
 class Hooks {
@@ -28,23 +33,28 @@ private:
     static LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam);
 
+    void run(std::promise<bool>& installed);
+
     LRESULT handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info);
     LRESULT handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info);
 
     void sync_modifiers_from_os();
+    void start_window_operation(HWND hwnd, const std::optional<core::Rect>& unmaximize_to);
     bool begin_drag_on_window(HWND hwnd, POINT pt);
     bool begin_resize_on_window(HWND hwnd, POINT pt);
-    void mask_and_release_win_key(WORD win_vk);
+    void mask_and_release_modifier(WORD vk);
     void replay_mouse_click(core::MouseButton button);
 
     static Hooks* instance_;
 
     Worker& worker_;
+    // Written only by the UI thread, read by both; the hook thread reads it under mutex_.
     core::Config config_;
     core::StateMachine state_;
-
-    HHOOK keyboard_hook_ = nullptr;
-    HHOOK mouse_hook_ = nullptr;
+    // Guards config_ writes and state_ between the UI thread and the hook thread.
+    std::mutex mutex_;
+    // Runs nothing but the hooks' message loop, so slow UI work can never delay input.
+    std::thread thread_;
 };
 
 } // namespace wsk::win32

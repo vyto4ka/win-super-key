@@ -190,7 +190,7 @@ void test_state_machine() {
     CHECK(up.finished);
     CHECK(sm.mode() == Mode::Idle);
 
-    // Ресайз с Alt не маскирует Win, а Esc отменяет операцию
+    // Ресайз с Alt, Esc отменяет операцию
     sm.on_key(kVkLMenu, true);
     CHECK(sm.on_mouse_down(MouseButton::Right, true, Modifier::Alt).try_start_resize);
     sm.start_resize(
@@ -201,6 +201,52 @@ void test_state_machine() {
     CHECK(esc.swallow);
     CHECK(esc.cancel_operation);
     CHECK(sm.mode() == Mode::Idle);
+
+    // Отпускание ПКМ после Esc поглощается, иначе окно покажет контекстное меню
+    const MouseUpAction up_after_esc = sm.on_mouse_up(MouseButton::Right);
+    CHECK(up_after_esc.swallow);
+    CHECK(!up_after_esc.finished);
+    CHECK(!up_after_esc.replay_click);
+    CHECK(!sm.on_mouse_up(MouseButton::Right).swallow);
+
+    // Отпускание Alt маскируется, иначе фокус уйдёт в строку меню окна
+    const KeyAction alt_up = sm.on_key(kVkLMenu, false);
+    CHECK(alt_up.swallow);
+    CHECK(alt_up.mask_and_release_vk == kVkLMenu);
+
+    // Обычный Alt без захвата не трогаем
+    sm.on_key(kVkLMenu, true);
+    const KeyAction plain_alt_up = sm.on_key(kVkLMenu, false);
+    CHECK(!plain_alt_up.swallow);
+    CHECK(plain_alt_up.mask_and_release_vk == 0);
+}
+
+void test_state_machine_second_button_and_lost_release() {
+    using namespace wsk::core;
+    StateMachine sm;
+    sm.on_key(kVkLWin, true);
+
+    // ПКМ во время drag не доходит до окна: поглощаются и нажатие, и отпускание
+    CHECK(sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).try_start_drag);
+    sm.start_drag(42, Point{200, 200}, Rect{100, 100, 500, 400}, false, Modifier::Win);
+    const MouseDownAction second = sm.on_mouse_down(MouseButton::Right, true, Modifier::Win);
+    CHECK(second.swallow);
+    CHECK(!second.try_start_resize);
+
+    // ЛКМ завершает drag, а поздний ПКМ-up всё равно поглощается
+    CHECK(sm.on_mouse_up(MouseButton::Left).finished);
+    const MouseUpAction late_right = sm.on_mouse_up(MouseButton::Right);
+    CHECK(late_right.swallow);
+    CHECK(!late_right.finished);
+
+    // Если отпускание потерялось (Esc, затем up ушёл на защищённый рабочий стол),
+    // следующее обычное нажатие сбрасывает флаг и его отпускание проходит в окно
+    CHECK(sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).try_start_drag);
+    sm.start_drag(42, Point{200, 200}, Rect{100, 100, 500, 400}, false, Modifier::Win);
+    sm.on_key(kVkEscape, true);
+    sm.sync_modifiers(false, false, false, false);
+    CHECK(!sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).swallow);
+    CHECK(!sm.on_mouse_up(MouseButton::Left).swallow);
 }
 
 void test_state_machine_threshold_and_sync() {
@@ -243,6 +289,7 @@ int main() {
     test_config_parse_and_roundtrip();
     test_state_machine();
     test_state_machine_threshold_and_sync();
+    test_state_machine_second_button_and_lost_release();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test assertion(s) failed.\n";

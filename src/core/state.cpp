@@ -21,8 +21,14 @@ bool StateMachine::is_modifier_pressed(Modifier mod) const {
     return false;
 }
 
-bool StateMachine::uses_win_modifier(Modifier mod) const {
-    return mod == Modifier::Win || mod == Modifier::LeftWin || mod == Modifier::RightWin;
+void StateMachine::consume_modifier(Modifier mod) {
+    // A consumed modifier gets its release masked: Win would open Start, Alt would focus the menu bar.
+    const bool is_win = mod == Modifier::Win || mod == Modifier::LeftWin || mod == Modifier::RightWin;
+    (is_win ? win_consumed_ : alt_consumed_) = true;
+}
+
+bool& StateMachine::swallow_up(MouseButton button) {
+    return (button == MouseButton::Left) ? swallow_left_up_ : swallow_right_up_;
 }
 
 void StateMachine::sync_modifiers(bool lwin, bool rwin, bool lalt, bool ralt) {
@@ -33,35 +39,40 @@ void StateMachine::sync_modifiers(bool lwin, bool rwin, bool lalt, bool ralt) {
     if (!lwin_down_ && !rwin_down_) {
         win_consumed_ = false;
     }
+    if (!lalt_down_ && !ralt_down_) {
+        alt_consumed_ = false;
+    }
 }
 
 KeyAction StateMachine::on_key(uint32_t vk, bool pressed) {
     switch (vk) {
     case kVkLWin:
-    case kVkRWin: {
-        bool& key_flag = (vk == kVkLWin) ? lwin_down_ : rwin_down_;
+    case kVkRWin:
+    case kVkLMenu:
+    case kVkRMenu: {
+        const bool is_win = (vk == kVkLWin || vk == kVkRWin);
+        bool& key_flag = (vk == kVkLWin)    ? lwin_down_
+                         : (vk == kVkRWin)  ? rwin_down_
+                         : (vk == kVkLMenu) ? lalt_down_
+                                            : ralt_down_;
+        bool& consumed = is_win ? win_consumed_ : alt_consumed_;
         if (pressed) {
             const bool is_repeat = key_flag;
             key_flag = true;
-            if (is_repeat && win_consumed_) {
+            if (is_repeat && consumed) {
                 return KeyAction{.swallow = true, .cancel_operation = false, .mask_and_release_vk = 0};
             }
             return {};
         }
 
         key_flag = false;
-        if (win_consumed_ && !lwin_down_ && !rwin_down_) {
-            win_consumed_ = false;
+        const bool pair_still_down = is_win ? (lwin_down_ || rwin_down_) : (lalt_down_ || ralt_down_);
+        if (consumed && !pair_still_down) {
+            consumed = false;
             return KeyAction{.swallow = true, .cancel_operation = false, .mask_and_release_vk = vk};
         }
         return {};
     }
-    case kVkLMenu:
-        lalt_down_ = pressed;
-        return {};
-    case kVkRMenu:
-        ralt_down_ = pressed;
-        return {};
     case kVkEscape:
         if (pressed && is_active()) {
             mode_ = Mode::Idle;
@@ -79,15 +90,24 @@ KeyAction StateMachine::on_key(uint32_t vk, bool pressed) {
 
 MouseDownAction StateMachine::on_mouse_down(MouseButton button,
                                             bool enabled,
-                                            Modifier active_modifier) const {
-    if (!enabled || is_tracking() || !is_modifier_pressed(active_modifier)) {
+                                            Modifier active_modifier) {
+    // A fresh press means the release we were waiting to swallow got lost (e.g. secure desktop).
+    swallow_up(button) = false;
+
+    if (is_tracking()) {
+        // A second button mid-operation must not reach the window under the cursor.
+        swallow_up(button) = true;
+        return MouseDownAction{.try_start_drag = false, .try_start_resize = false, .swallow = true};
+    }
+
+    if (!enabled || !is_modifier_pressed(active_modifier)) {
         return {};
     }
 
     if (button == MouseButton::Left) {
-        return MouseDownAction{.try_start_drag = true, .try_start_resize = false};
+        return MouseDownAction{.try_start_drag = true, .try_start_resize = false, .swallow = false};
     }
-    return MouseDownAction{.try_start_drag = false, .try_start_resize = true};
+    return MouseDownAction{.try_start_drag = false, .try_start_resize = true, .swallow = false};
 }
 
 void StateMachine::start_pending(MouseButton button,
@@ -104,6 +124,7 @@ void StateMachine::start_pending(MouseButton button,
         .threshold_px = std::max<int32_t>(1, threshold_px),
         .was_maximized = false,
     };
+    swallow_up(button) = true;
 }
 
 void StateMachine::start_drag(uintptr_t window_id,
@@ -121,9 +142,8 @@ void StateMachine::start_drag(uintptr_t window_id,
         .threshold_px = 0,
         .was_maximized = was_maximized,
     };
-    if (uses_win_modifier(active_modifier)) {
-        win_consumed_ = true;
-    }
+    consume_modifier(active_modifier);
+    swallow_up(MouseButton::Left) = true;
 }
 
 void StateMachine::start_resize(uintptr_t window_id,
@@ -142,9 +162,8 @@ void StateMachine::start_resize(uintptr_t window_id,
         .threshold_px = 0,
         .was_maximized = false,
     };
-    if (uses_win_modifier(active_modifier)) {
-        win_consumed_ = true;
-    }
+    consume_modifier(active_modifier);
+    swallow_up(MouseButton::Right) = true;
 }
 
 MouseMoveAction StateMachine::on_mouse_move(Point current_cursor) const {
@@ -173,6 +192,11 @@ MouseMoveAction StateMachine::on_mouse_move(Point current_cursor) const {
 }
 
 MouseUpAction StateMachine::on_mouse_up(MouseButton button) {
+    if (!swallow_up(button)) {
+        return {};
+    }
+    swallow_up(button) = false;
+
     if (mode_ == Mode::PendingDrag && button == MouseButton::Left) {
         mode_ = Mode::Idle;
         return MouseUpAction{.swallow = true, .finished = false, .replay_click = true};
@@ -189,7 +213,9 @@ MouseUpAction StateMachine::on_mouse_up(MouseButton button) {
         mode_ = Mode::Idle;
         return MouseUpAction{.swallow = true, .finished = true, .replay_click = false};
     }
-    return {};
+    // The operation already ended (Esc, window closed) or this was a second button pressed mid-operation:
+    // the window never saw the press, so it must not see the release either.
+    return MouseUpAction{.swallow = true, .finished = false, .replay_click = false};
 }
 
 std::optional<Rect> StateMachine::compute_target_rect(Point current_cursor) const {
@@ -218,6 +244,9 @@ void StateMachine::reset_all() {
     lalt_down_ = false;
     ralt_down_ = false;
     win_consumed_ = false;
+    alt_consumed_ = false;
+    swallow_left_up_ = false;
+    swallow_right_up_ = false;
 }
 
 } // namespace wsk::core

@@ -220,7 +220,9 @@ core::Size get_min_track_size(HWND hwnd) {
                                            WM_GETMINMAXINFO,
                                            0,
                                            reinterpret_cast<LPARAM>(&mmi),
-                                           SMTO_ABORTIFHUNG,
+                                           // BLOCK: called from the hooks under their lock, so this thread
+                                           // must not run nested hook callbacks while it waits.
+                                           SMTO_ABORTIFHUNG | SMTO_BLOCK,
                                            50,
                                            &result);
 
@@ -237,19 +239,11 @@ core::Size get_min_track_size(HWND hwnd) {
     return core::Size{.width = min_w, .height = min_h};
 }
 
-void bring_window_to_front_if_needed(HWND hwnd, const core::Config& cfg) {
-    if (!cfg.bring_to_front) {
-        return;
-    }
-    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-    SetForegroundWindow(hwnd);
-}
-
-bool prepare_window_for_drag(HWND hwnd,
-                             POINT cursor,
-                             const core::Config& cfg,
-                             core::Rect& out_start_rect,
-                             bool& out_was_maximized) {
+bool compute_drag_start(HWND hwnd,
+                        POINT cursor,
+                        const core::Config& cfg,
+                        core::Rect& out_start_rect,
+                        bool& out_was_maximized) {
     out_was_maximized = false;
 
     if (IsZoomed(hwnd)) {
@@ -275,15 +269,6 @@ bool prepare_window_for_drag(HWND hwnd,
         const core::Rect target = core::compute_unmaximize_rect(
             normal_rect, work_area, core::Point{static_cast<int32_t>(cursor.x), static_cast<int32_t>(cursor.y)});
 
-        ShowWindow(hwnd, SW_RESTORE);
-        SetWindowPos(hwnd,
-                     nullptr,
-                     target.left,
-                     target.top,
-                     target.width(),
-                     target.height(),
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-
         out_start_rect = target;
         out_was_maximized = true;
     } else {
@@ -292,9 +277,68 @@ bool prepare_window_for_drag(HWND hwnd,
             return false;
         }
     }
-
-    bring_window_to_front_if_needed(hwnd, cfg);
     return true;
+}
+
+namespace {
+
+// A frozen window must not stall the worker, and with it every drag queued behind it.
+// Changes to a window that answers are applied and waited for (which also paces the drag);
+// a window that doesn't answer within 50 ms only gets the change posted to its queue.
+bool responds(HWND hwnd) {
+    DWORD_PTR ignored = 0;
+    return SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 50, &ignored) != 0;
+}
+
+// rcNormalPosition is in workspace coordinates: screen coordinates shifted by the taskbar's offset.
+RECT to_workspace_rect(HWND hwnd, const core::Rect& rect) {
+    RECT out = to_win_rect(rect);
+    if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) {
+        return out;
+    }
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromRect(&out, MONITOR_DEFAULTTONEAREST), &mi)) {
+        OffsetRect(&out, mi.rcMonitor.left - mi.rcWork.left, mi.rcMonitor.top - mi.rcWork.top);
+    }
+    return out;
+}
+
+} // namespace
+
+std::optional<WINDOWPLACEMENT> begin_window_operation(HWND hwnd,
+                                                      const std::optional<core::Rect>& unmaximize_to,
+                                                      bool raise) {
+    if (!IsWindow(hwnd)) {
+        return std::nullopt;
+    }
+    const bool responsive = responds(hwnd);
+
+    std::optional<WINDOWPLACEMENT> original;
+    if (unmaximize_to) {
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(hwnd, &wp)) {
+            original = wp;
+            // Restore straight into the target rect: SW_RESTORE first flashes the old normal position.
+            wp.flags = responsive ? 0 : WPF_ASYNCWINDOWPLACEMENT;
+            wp.showCmd = SW_SHOWNOACTIVATE;
+            wp.rcNormalPosition = to_workspace_rect(hwnd, *unmaximize_to);
+            SetWindowPlacement(hwnd, &wp);
+        }
+        // Exact screen position, in case the workspace conversion is off (DPI, odd taskbar setups).
+        apply_window_rect(hwnd, *unmaximize_to);
+    }
+    if (raise) {
+        SetWindowPos(hwnd,
+                     HWND_TOP,
+                     0,
+                     0,
+                     0,
+                     0,
+                     SWP_NOMOVE | SWP_NOSIZE | (responsive ? 0 : SWP_ASYNCWINDOWPOS));
+    }
+    return original;
 }
 
 void apply_window_rect(HWND hwnd, const core::Rect& rect) {
@@ -307,18 +351,28 @@ void apply_window_rect(HWND hwnd, const core::Rect& rect) {
                  rect.top,
                  rect.width(),
                  rect.height(),
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+                 SWP_NOZORDER | SWP_NOACTIVATE | (responds(hwnd) ? 0 : SWP_ASYNCWINDOWPOS));
 }
 
-void restore_window_after_cancel(HWND hwnd, const core::Rect& start_rect, bool was_maximized) {
+void restore_window_after_cancel(HWND hwnd,
+                                 const core::Rect& start_rect,
+                                 bool was_maximized,
+                                 const std::optional<WINDOWPLACEMENT>& maximized_placement) {
     if (!IsWindow(hwnd)) {
+        return;
+    }
+    if (maximized_placement) {
+        // Re-maximizes and keeps the normal position the window had before we grabbed it.
+        WINDOWPLACEMENT wp = *maximized_placement;
+        wp.flags |= responds(hwnd) ? 0 : WPF_ASYNCWINDOWPLACEMENT;
+        SetWindowPlacement(hwnd, &wp);
         return;
     }
     if (start_rect.is_valid()) {
         apply_window_rect(hwnd, start_rect);
     }
     if (was_maximized) {
-        ShowWindow(hwnd, SW_MAXIMIZE);
+        ShowWindowAsync(hwnd, SW_MAXIMIZE);
     }
 }
 
