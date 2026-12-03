@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(win-super-key VERSION 0.1.2 LANGUAGES CXX)
+project(win-super-key VERSION 0.1.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,11 +41,16 @@ if(WIN32)
         assets/app.rc
     )
 
-    # The VERSIONINFO block in assets/app.rc takes the version from here.
+    # The VERSIONINFO block in assets/app.rc takes the version from here; it needs all four numbers.
+    set(WSK_VERSION_TWEAK 0)
+    if(PROJECT_VERSION_TWEAK)
+        set(WSK_VERSION_TWEAK ${PROJECT_VERSION_TWEAK})
+    endif()
     file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/version.h CONTENT [[
 #define WSK_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
 #define WSK_VERSION_MINOR @PROJECT_VERSION_MINOR@
 #define WSK_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define WSK_VERSION_TWEAK @WSK_VERSION_TWEAK@
 #define WSK_VERSION_STR "@PROJECT_VERSION@"
 ]] @ONLY)
     target_include_directories(win-super-key PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
