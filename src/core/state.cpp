@@ -30,16 +30,32 @@ void StateMachine::sync_modifiers(bool lwin, bool rwin, bool lalt, bool ralt) {
     rwin_down_ = rwin;
     lalt_down_ = lalt;
     ralt_down_ = ralt;
+    if (!lwin_down_ && !rwin_down_) {
+        win_consumed_ = false;
+    }
 }
 
 KeyAction StateMachine::on_key(uint32_t vk, bool pressed) {
     switch (vk) {
     case kVkLWin:
-        lwin_down_ = pressed;
+    case kVkRWin: {
+        bool& key_flag = (vk == kVkLWin) ? lwin_down_ : rwin_down_;
+        if (pressed) {
+            const bool is_repeat = key_flag;
+            key_flag = true;
+            if (is_repeat && win_consumed_) {
+                return KeyAction{.swallow = true, .cancel_operation = false, .mask_and_release_vk = 0};
+            }
+            return {};
+        }
+
+        key_flag = false;
+        if (win_consumed_ && !lwin_down_ && !rwin_down_) {
+            win_consumed_ = false;
+            return KeyAction{.swallow = true, .cancel_operation = false, .mask_and_release_vk = vk};
+        }
         return {};
-    case kVkRWin:
-        rwin_down_ = pressed;
-        return {};
+    }
     case kVkLMenu:
         lalt_down_ = pressed;
         return {};
@@ -49,11 +65,11 @@ KeyAction StateMachine::on_key(uint32_t vk, bool pressed) {
     case kVkEscape:
         if (pressed && is_active()) {
             mode_ = Mode::Idle;
-            return KeyAction{.swallow = true, .cancel_operation = true};
+            return KeyAction{.swallow = true, .cancel_operation = true, .mask_and_release_vk = 0};
         }
         if (pressed && is_pending()) {
             mode_ = Mode::Idle;
-            return KeyAction{.swallow = true, .cancel_operation = false};
+            return KeyAction{.swallow = true, .cancel_operation = false, .mask_and_release_vk = 0};
         }
         return {};
     default:
@@ -90,7 +106,7 @@ void StateMachine::start_pending(MouseButton button,
     };
 }
 
-bool StateMachine::start_drag(uintptr_t window_id,
+void StateMachine::start_drag(uintptr_t window_id,
                               Point cursor,
                               const Rect& start_rect,
                               bool was_maximized,
@@ -105,10 +121,12 @@ bool StateMachine::start_drag(uintptr_t window_id,
         .threshold_px = 0,
         .was_maximized = was_maximized,
     };
-    return uses_win_modifier(active_modifier);
+    if (uses_win_modifier(active_modifier)) {
+        win_consumed_ = true;
+    }
 }
 
-bool StateMachine::start_resize(uintptr_t window_id,
+void StateMachine::start_resize(uintptr_t window_id,
                                 Point cursor,
                                 const Rect& start_rect,
                                 Corner corner,
@@ -124,7 +142,9 @@ bool StateMachine::start_resize(uintptr_t window_id,
         .threshold_px = 0,
         .was_maximized = false,
     };
-    return uses_win_modifier(active_modifier);
+    if (uses_win_modifier(active_modifier)) {
+        win_consumed_ = true;
+    }
 }
 
 MouseMoveAction StateMachine::on_mouse_move(Point current_cursor) const {
@@ -197,6 +217,7 @@ void StateMachine::reset_all() {
     rwin_down_ = false;
     lalt_down_ = false;
     ralt_down_ = false;
+    win_consumed_ = false;
 }
 
 } // namespace wsk::core

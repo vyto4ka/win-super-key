@@ -81,8 +81,8 @@ void Hooks::sync_modifiers_from_os() {
     state_.sync_modifiers(lwin, rwin, lalt, ralt);
 }
 
-void Hooks::suppress_start_menu() {
-    std::array<INPUT, 2> inputs{};
+void Hooks::mask_and_release_win_key(WORD win_vk) {
+    std::array<INPUT, 3> inputs{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = kSuppressStartMenuVk;
     inputs[0].ki.dwExtraInfo = kInjectedExtraInfo;
@@ -91,6 +91,11 @@ void Hooks::suppress_start_menu() {
     inputs[1].ki.wVk = kSuppressStartMenuVk;
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
     inputs[1].ki.dwExtraInfo = kInjectedExtraInfo;
+
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = win_vk;
+    inputs[2].ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
+    inputs[2].ki.dwExtraInfo = kInjectedExtraInfo;
 
     SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
 }
@@ -118,11 +123,8 @@ bool Hooks::begin_drag_on_window(HWND hwnd, POINT pt) {
     }
 
     const core::Point cursor{static_cast<int32_t>(pt.x), static_cast<int32_t>(pt.y)};
-    const bool suppress = state_.start_drag(
+    state_.start_drag(
         reinterpret_cast<uintptr_t>(hwnd), cursor, start_rect, was_maximized, config_.modifier);
-    if (suppress) {
-        suppress_start_menu();
-    }
     return true;
 }
 
@@ -138,15 +140,12 @@ bool Hooks::begin_resize_on_window(HWND hwnd, POINT pt) {
     const core::Size min_size = get_min_track_size(hwnd);
     bring_window_to_front_if_needed(hwnd, config_);
 
-    const bool suppress = state_.start_resize(reinterpret_cast<uintptr_t>(hwnd),
-                                              cursor,
-                                              start_rect,
-                                              corner,
-                                              min_size,
-                                              config_.modifier);
-    if (suppress) {
-        suppress_start_menu();
-    }
+    state_.start_resize(reinterpret_cast<uintptr_t>(hwnd),
+                        cursor,
+                        start_rect,
+                        corner,
+                        min_size,
+                        config_.modifier);
     return true;
 }
 
@@ -188,6 +187,9 @@ LRESULT Hooks::handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info) {
         const auto& s = state_.session();
         worker_.schedule_cancel(
             reinterpret_cast<HWND>(s.window_id), s.start_rect, s.was_maximized);
+    }
+    if (action.mask_and_release_vk != 0) {
+        mask_and_release_win_key(static_cast<WORD>(action.mask_and_release_vk));
     }
 
     return action.swallow ? 1 : 0;

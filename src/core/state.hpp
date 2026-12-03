@@ -40,6 +40,7 @@ struct ActiveSession {
 struct KeyAction {
     bool swallow = false;
     bool cancel_operation = false;
+    uint32_t mask_and_release_vk = 0;
 };
 
 struct MouseDownAction {
@@ -77,15 +78,13 @@ public:
 
     void start_pending(MouseButton button, uintptr_t window_id, Point cursor, int32_t threshold_px);
 
-    // Возвращает true, если нужно подавить открытие меню «Пуск» через SendInput.
-    bool start_drag(uintptr_t window_id,
+    void start_drag(uintptr_t window_id,
                     Point cursor,
                     const Rect& start_rect,
                     bool was_maximized,
                     Modifier active_modifier);
 
-    // Возвращает true, если нужно подавить открытие меню «Пуск» через SendInput.
-    bool start_resize(uintptr_t window_id,
+    void start_resize(uintptr_t window_id,
                       Point cursor,
                       const Rect& start_rect,
                       Corner corner,
@@ -110,6 +109,7 @@ private:
     bool rwin_down_ = false;
     bool lalt_down_ = false;
     bool ralt_down_ = false;
+    bool win_consumed_ = false;
 };
 
 } // namespace wsk::core

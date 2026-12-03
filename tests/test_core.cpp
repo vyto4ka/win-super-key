@@ -142,6 +142,14 @@ void test_state_machine() {
     // Без зажатого Win клик не перехватывается
     CHECK(!sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).try_start_drag);
 
+    // Одиночное нажатие и отпускание LWin не перехватывается (меню «Пуск» работает штатно)
+    const KeyAction plain_down = sm.on_key(kVkLWin, true);
+    CHECK(!plain_down.swallow);
+    CHECK(plain_down.mask_and_release_vk == 0);
+    const KeyAction plain_up = sm.on_key(kVkLWin, false);
+    CHECK(!plain_up.swallow);
+    CHECK(plain_up.mask_and_release_vk == 0);
+
     // Нажатие LWin не поглощается
     const KeyAction win_down = sm.on_key(kVkLWin, true);
     CHECK(!win_down.swallow);
@@ -152,12 +160,19 @@ void test_state_machine() {
 
     // Старт drag при активной утилите
     CHECK(sm.on_mouse_down(MouseButton::Left, true, Modifier::Win).try_start_drag);
-    const bool suppress = sm.start_drag(42, Point{200, 200}, Rect{100, 100, 500, 400}, false, Modifier::Win);
-    CHECK(suppress == true);
+    sm.start_drag(42, Point{200, 200}, Rect{100, 100, 500, 400}, false, Modifier::Win);
     CHECK(sm.mode() == Mode::Dragging);
 
-    // Отпускание Win во время перетаскивания не прерывает операцию
-    CHECK(!sm.on_key(kVkLWin, false).cancel_operation);
+    // Автоповтор LWin во время drag поглощается
+    const KeyAction win_repeat = sm.on_key(kVkLWin, true);
+    CHECK(win_repeat.swallow);
+    CHECK(win_repeat.mask_and_release_vk == 0);
+
+    // Отпускание Win во время перетаскивания не прерывает операцию и маскирует меню «Пуск»
+    const KeyAction win_up = sm.on_key(kVkLWin, false);
+    CHECK(!win_up.cancel_operation);
+    CHECK(win_up.swallow);
+    CHECK(win_up.mask_and_release_vk == kVkLWin);
     CHECK(sm.mode() == Mode::Dragging);
 
     // Пересчёт координат во время drag
@@ -175,12 +190,11 @@ void test_state_machine() {
     CHECK(up.finished);
     CHECK(sm.mode() == Mode::Idle);
 
-    // Ресайз с Alt не требует подавления меню «Пуск», а Esc отменяет операцию
+    // Ресайз с Alt не маскирует Win, а Esc отменяет операцию
     sm.on_key(kVkLMenu, true);
     CHECK(sm.on_mouse_down(MouseButton::Right, true, Modifier::Alt).try_start_resize);
-    const bool suppress_alt = sm.start_resize(
+    sm.start_resize(
         99, Point{450, 350}, Rect{100, 100, 500, 400}, Corner::BottomRight, Size{160, 100}, Modifier::Alt);
-    CHECK(suppress_alt == false);
     CHECK(sm.mode() == Mode::Resizing);
 
     const KeyAction esc = sm.on_key(kVkEscape, true);

@@ -34,7 +34,7 @@ private:
     void sync_modifiers_from_os();
     bool begin_drag_on_window(HWND hwnd, POINT pt);
     bool begin_resize_on_window(HWND hwnd, POINT pt);
-    void suppress_start_menu();
+    void mask_and_release_win_key(WORD win_vk);
     void replay_mouse_click(core::MouseButton button);
 
     static Hooks* instance_;
