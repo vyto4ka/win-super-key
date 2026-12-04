@@ -128,7 +128,7 @@
 ### 3.6. Фильтрация и исключения окон
 Окно **не захватывается**, если выполняется хотя бы одно условие:
 - `hwnd == nullptr` или окно принадлежит самому `win-super-key`.
-- Класс окна входит в системный список исключений: `Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `NotifyIconOverflowWindow`, `Windows.UI.Core.CoreWindow` (меню «Пуск» / центр уведомлений), `#32768` (контекстные меню).
+- Класс окна входит в системный список исключений: `Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `NotifyIconOverflowWindow`, `Windows.UI.Core.CoreWindow` (меню «Пуск» / центр уведомлений), `#32768` (контекстные меню), `MultitaskingViewFrame` и `XamlExplorerHostIslandWindow` (Alt+Tab / представление задач Windows 10 и 11: с модификатором Alt клик по эскизу должен дойти до переключателя), `TaskListThumbnailWnd` (эскизы панели задач).
 - Окно невидимо, отключено (`WS_DISABLED`) или скрыто DWM (`DWMWA_CLOAKED != 0`).
 - Окно находится в полноэкранном режиме (borderless/exclusive fullscreen: прямоугольник окна покрывает весь `rcMonitor`, нет заголовка `WS_CAPTION`, не рабочий стол) при включённой опции `ignore_fullscreen = true`.
 - Имя процесса или класс окна указаны пользователем в секции `[blacklist]` файла `config.ini`.

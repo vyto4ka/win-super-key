@@ -70,7 +70,7 @@ std::string get_process_name_utf8(DWORD pid) {
 }
 
 bool is_system_excluded_class(std::string_view cls) {
-    static constexpr std::array<std::string_view, 9> kExcluded = {
+    static constexpr std::array<std::string_view, 10> kExcluded = {
         "Progman",
         "WorkerW",
         "Shell_TrayWnd",
@@ -78,7 +78,8 @@ bool is_system_excluded_class(std::string_view cls) {
         "NotifyIconOverflowWindow",
         "Windows.UI.Core.CoreWindow",
         "#32768",
-        "MultitaskingViewFrame",
+        "MultitaskingViewFrame",         // Alt+Tab / Task View, Windows 10
+        "XamlExplorerHostIslandWindow",  // Alt+Tab / Task View, Windows 11: full-screen, would eat the click
         "TaskListThumbnailWnd",
     };
 
