@@ -56,9 +56,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
+          # The "## <tag>" section of CHANGELOG.md, up to the next "## " heading; none means no "what's new".
+          $changes = ""
+          $pattern = '(?ms)^## ' + [regex]::Escape($tag) + '[ \t]*\r?\n(.*?)(?=^## |\z)'
+          $match = [regex]::Match((Get-Content CHANGELOG.md -Raw -Encoding utf8), $pattern)
+          if ($match.Success) {
+            $changes = "## Что нового`n" + $match.Groups[1].Value.Trim() + "`n"
+          }
           $notes = @"
           Релиз утилиты win-super-key $tag для Windows 10/11 (x64).
 
+          $changes
           ## Возможности
           - Перемещение окна из любой точки: зажатый Win + ЛКМ. Видимые края окна прилипают к краям рабочей области монитора (расстояние задаётся в окне настроек, 0 выключает).
           - Изменение размера окна по сетке 2x2: зажатый Win + ПКМ (выбранный квадрант определяет угол, который свободно тянется в любую сторону с защитой минимального размера).
