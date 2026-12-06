@@ -159,14 +159,9 @@ void Hooks::replay_mouse_click(core::MouseButton button) {
     SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
 }
 
-void Hooks::start_window_operation(HWND hwnd, const std::optional<core::Rect>& unmaximize_to) {
+void Hooks::schedule_window_operation(HWND hwnd, const std::optional<core::Rect>& unmaximize_to) {
     // Unmaximize and raise send messages to hwnd and would hang this hook on a frozen window.
     worker_.schedule_begin(hwnd, unmaximize_to, config_.bring_to_front);
-    if (config_.bring_to_front) {
-        // Stays here, where it always ran: it doesn't wait on hwnd's thread, and the foreground-lock
-        // rules it is subject to were only ever exercised from the input thread.
-        SetForegroundWindow(hwnd);
-    }
 }
 
 bool Hooks::begin_drag_on_window(HWND hwnd, POINT pt) {
@@ -175,7 +170,7 @@ bool Hooks::begin_drag_on_window(HWND hwnd, POINT pt) {
     if (!compute_drag_start(hwnd, pt, config_, start_rect, was_maximized)) {
         return false;
     }
-    start_window_operation(hwnd, was_maximized ? std::optional<core::Rect>(start_rect) : std::nullopt);
+    schedule_window_operation(hwnd, was_maximized ? std::optional<core::Rect>(start_rect) : std::nullopt);
 
     const core::Point cursor{static_cast<int32_t>(pt.x), static_cast<int32_t>(pt.y)};
     state_.start_drag(
@@ -193,7 +188,7 @@ bool Hooks::begin_resize_on_window(HWND hwnd, POINT pt) {
     const core::Point cursor{static_cast<int32_t>(pt.x), static_cast<int32_t>(pt.y)};
     const core::Corner corner = core::detect_quadrant(visible_rect, cursor);
     const core::Size min_size = get_min_track_size(hwnd);
-    start_window_operation(hwnd, std::nullopt);
+    schedule_window_operation(hwnd, std::nullopt);
 
     state_.start_resize(reinterpret_cast<uintptr_t>(hwnd),
                         cursor,
@@ -204,26 +199,30 @@ bool Hooks::begin_resize_on_window(HWND hwnd, POINT pt) {
     return true;
 }
 
-LRESULT CALLBACK Hooks::keyboard_proc(int code, WPARAM wparam, LPARAM lparam) {
+LRESULT CALLBACK Hooks::keyboard_proc(int code, WPARAM wparam, LPARAM lparam) noexcept {
     if (code == HC_ACTION && instance_ && lparam != 0) {
         const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
         if (info->dwExtraInfo != kInjectedExtraInfo) {
-            const LRESULT res = instance_->handle_keyboard(wparam, *info);
-            if (res != 0) {
-                return res;
+            try {
+                if (const LRESULT res = instance_->handle_keyboard(wparam, *info); res != 0) {
+                    return res;
+                }
+            } catch (...) {
             }
         }
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-LRESULT CALLBACK Hooks::mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
+LRESULT CALLBACK Hooks::mouse_proc(int code, WPARAM wparam, LPARAM lparam) noexcept {
     if (code == HC_ACTION && instance_ && lparam != 0) {
         const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
         if (info->dwExtraInfo != kInjectedExtraInfo) {
-            const LRESULT res = instance_->handle_mouse(wparam, *info);
-            if (res != 0) {
-                return res;
+            try {
+                if (const LRESULT res = instance_->handle_mouse(wparam, *info); res != 0) {
+                    return res;
+                }
+            } catch (...) {
             }
         }
     }
@@ -231,7 +230,6 @@ LRESULT CALLBACK Hooks::mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
 }
 
 LRESULT Hooks::handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info) {
-    std::lock_guard<std::mutex> lock(mutex_);
     const bool pressed = (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN);
     const bool released = (wparam == WM_KEYUP || wparam == WM_SYSKEYUP);
     if (!pressed && !released) {
@@ -239,18 +237,22 @@ LRESULT Hooks::handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info) {
     }
 
     const auto vk = static_cast<uint32_t>(info.vkCode);
-    if (pressed && (vk == core::kVkLWin || vk == core::kVkRWin || vk == core::kVkLMenu || vk == core::kVkRMenu)) {
-        // In the hook the OS key state is still the one before this event: a fresh press reads "up",
-        // autorepeat reads "down". Syncing drops a consumed flag left by a release we never saw
-        // (Win+L, secure desktop), which would otherwise swallow this press and its release.
-        sync_modifiers_from_os();
-    }
+    core::KeyAction action;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (pressed && (vk == core::kVkLWin || vk == core::kVkRWin || vk == core::kVkLMenu || vk == core::kVkRMenu)) {
+            // In the hook the OS key state is still the one before this event: a fresh press reads "up",
+            // autorepeat reads "down". Syncing drops a consumed flag left by a release we never saw
+            // (Win+L, secure desktop), which would otherwise swallow this press and its release.
+            sync_modifiers_from_os();
+        }
 
-    const core::KeyAction action = state_.on_key(vk, pressed);
-    if (action.cancel_operation) {
-        const auto& s = state_.session();
-        worker_.schedule_cancel(
-            reinterpret_cast<HWND>(s.window_id), s.start_rect, s.was_maximized);
+        action = state_.on_key(vk, pressed);
+        if (action.cancel_operation) {
+            const auto& s = state_.session();
+            worker_.schedule_cancel(
+                reinterpret_cast<HWND>(s.window_id), s.start_rect, s.was_maximized);
+        }
     }
     if (action.mask_and_release_vk != 0) {
         mask_and_release_modifier(static_cast<WORD>(action.mask_and_release_vk));
@@ -260,7 +262,12 @@ LRESULT Hooks::handle_keyboard(WPARAM wparam, const KBDLLHOOKSTRUCT& info) {
 }
 
 LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto set_foreground_after_unlock = [&lock](HWND hwnd) {
+        // Windows can dispatch nested hook callbacks during SetForegroundWindow and SendInput.
+        lock.unlock();
+        SetForegroundWindow(hwnd);
+    };
     const core::Point cursor{
         .x = static_cast<int32_t>(info.pt.x),
         .y = static_cast<int32_t>(info.pt.y),
@@ -279,32 +286,26 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
             return 1;
         }
 
-        if (decision.try_start_drag) {
-            HWND hwnd = find_target_window(info.pt, config_, false);
-            if (!hwnd) {
-                return 0;
-            }
-            if (config_.drag_threshold_px > 0) {
-                state_.start_pending(
-                    button, reinterpret_cast<uintptr_t>(hwnd), cursor, config_.drag_threshold_px);
-                return 1;
-            }
-            return begin_drag_on_window(hwnd, info.pt) ? 1 : 0;
+        if (!decision.try_start_drag && !decision.try_start_resize) {
+            return 0;
         }
 
-        if (decision.try_start_resize) {
-            HWND hwnd = find_target_window(info.pt, config_, true);
-            if (!hwnd) {
-                return 0;
-            }
-            if (config_.drag_threshold_px > 0) {
-                state_.start_pending(
-                    button, reinterpret_cast<uintptr_t>(hwnd), cursor, config_.drag_threshold_px);
-                return 1;
-            }
-            return begin_resize_on_window(hwnd, info.pt) ? 1 : 0;
+        HWND hwnd = find_target_window(info.pt, config_, decision.try_start_resize);
+        if (!hwnd) {
+            return 0;
         }
-        return 0;
+        if (config_.drag_threshold_px > 0) {
+            state_.start_pending(
+                button, reinterpret_cast<uintptr_t>(hwnd), cursor, config_.drag_threshold_px);
+            return 1;
+        }
+
+        const bool started =
+            decision.try_start_drag ? begin_drag_on_window(hwnd, info.pt) : begin_resize_on_window(hwnd, info.pt);
+        if (started && config_.bring_to_front) {
+            set_foreground_after_unlock(hwnd);
+        }
+        return started ? 1 : 0;
     }
 
     case WM_MOUSEMOVE: {
@@ -319,34 +320,26 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
         }
 
         const core::MouseMoveAction action = state_.on_mouse_move(cursor);
-        if (action.activate_drag) {
+        const bool activating = action.activate_drag || action.activate_resize;
+        if (activating) {
             const POINT start_pt{state_.session().start_cursor.x, state_.session().start_cursor.y};
-            if (!begin_drag_on_window(hwnd, start_pt)) {
+            const bool started =
+                action.activate_drag ? begin_drag_on_window(hwnd, start_pt) : begin_resize_on_window(hwnd, start_pt);
+            if (!started) {
                 state_.reset_operation();
                 return 0;
             }
-            const auto& s = state_.session();
-            worker_.schedule_drag(hwnd, s.start_rect, s.start_cursor, cursor, config_.snap_distance_px);
-            return 0;
-        }
-
-        if (action.activate_resize) {
-            const POINT start_pt{state_.session().start_cursor.x, state_.session().start_cursor.y};
-            if (!begin_resize_on_window(hwnd, start_pt)) {
-                state_.reset_operation();
-                return 0;
-            }
-            if (const auto target = state_.compute_target_rect(cursor)) {
-                worker_.schedule_rect(hwnd, *target);
-            }
-            return 0;
         }
 
         if (state_.mode() == core::Mode::Dragging) {
             const auto& s = state_.session();
             worker_.schedule_drag(hwnd, s.start_rect, s.start_cursor, cursor, config_.snap_distance_px);
-        } else if (action.target_rect.has_value()) {
-            worker_.schedule_rect(hwnd, *action.target_rect);
+        } else if (const auto target =
+                       action.activate_resize ? state_.compute_target_rect(cursor) : action.target_rect) {
+            worker_.schedule_rect(hwnd, *target);
+        }
+        if (activating && config_.bring_to_front) {
+            set_foreground_after_unlock(hwnd);
         }
         return 0;
     }
@@ -357,6 +350,7 @@ LRESULT Hooks::handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info) {
             (wparam == WM_LBUTTONUP) ? core::MouseButton::Left : core::MouseButton::Right;
         const core::MouseUpAction action = state_.on_mouse_up(button);
         if (action.replay_click) {
+            lock.unlock();
             replay_mouse_click(button);
         }
         return action.swallow ? 1 : 0;

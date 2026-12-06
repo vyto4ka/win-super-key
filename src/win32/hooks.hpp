@@ -29,8 +29,8 @@ public:
     [[nodiscard]] bool is_enabled() const { return config_.enabled; }
 
 private:
-    static LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam);
-    static LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam) noexcept;
+    static LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam) noexcept;
 
     void run(HANDLE ready, bool& installed);
 
@@ -38,7 +38,7 @@ private:
     LRESULT handle_mouse(WPARAM wparam, const MSLLHOOKSTRUCT& info);
 
     void sync_modifiers_from_os();
-    void start_window_operation(HWND hwnd, const std::optional<core::Rect>& unmaximize_to);
+    void schedule_window_operation(HWND hwnd, const std::optional<core::Rect>& unmaximize_to);
     bool begin_drag_on_window(HWND hwnd, POINT pt);
     bool begin_resize_on_window(HWND hwnd, POINT pt);
     void mask_and_release_modifier(WORD vk);
