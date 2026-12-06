@@ -47,13 +47,53 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item build\Release\win-super-key.exe dist\win-super-key.exe
-          $hash = (Get-FileHash dist\win-super-key.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  win-super-key.exe" | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
+
+      - name: Build installer
+        id: installer
+        shell: pwsh
+        run: |
+          function Find-Iscc {
+            $command = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+            if ($command) { return $command.Source }
+
+            foreach ($path in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+            }
+          }
+
+          $iscc = Find-Iscc
+          if (!$iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Find-Iscc
+          }
+          if (!$iscc) { throw 'ISCC.exe was not found' }
+
+          $sourceExe = (Resolve-Path build\Release\win-super-key.exe).Path
+          $dist = (Resolve-Path dist).Path
+          & $iscc "/DSourceExe=$sourceExe" "/O$dist" installer\win-super-key.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installers = @(Get-ChildItem -LiteralPath $dist -Filter 'win-super-key-setup-*.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one installer in dist' }
+          $setup = $installers[0]
+          "name=$($setup.Name)" >> $env:GITHUB_OUTPUT
+
+          $hashes = foreach ($asset in (Get-Item dist\win-super-key.exe), $setup) {
+            $hash = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($asset.Name)"
+          }
+          $hashes | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
 
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SETUP_ASSET: ${{ steps.installer.outputs.name }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           # The "## <tag>" section of CHANGELOG.md, up to the next "## " heading; none means no "what's new".
@@ -79,8 +119,9 @@ jobs:
           - Пункт перезапуска от имени администратора для работы с elevated-окнами.
 
           ## Установка и запуск
-          Скачайте win-super-key.exe и запустите. Установка и дополнительные библиотеки не требуются.
+          - Запустите $env:SETUP_ASSET. Установка доступна без прав администратора, ярлык Win Super Key появится в меню «Пуск».
+          - Для запуска без установки скачайте и запустите win-super-key.exe.
           "@
-          gh release create $tag dist\win-super-key.exe dist\SHA256SUMS.txt `
+          gh release create $tag dist\win-super-key.exe "dist\$env:SETUP_ASSET" dist\SHA256SUMS.txt `
             --title "win-super-key $tag" `
             --notes $notes

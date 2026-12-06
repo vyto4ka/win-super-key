@@ -7,6 +7,20 @@
 
 Подробная спецификация и архитектура описаны в [docs/SPEC.md](docs/SPEC.md).
 
+## Установка
+
+- Запустите `win-super-key-setup-<версия>.exe` из релиза. Установка доступна без прав администратора, ярлык **Win Super Key** появится в меню «Пуск».
+- Для запуска без установки скачайте и запустите `win-super-key.exe`.
+
+Локальная сборка установщика в Inno Setup 6 после сборки приложения в Release:
+
+```powershell
+$sourceExe = (Resolve-Path .\build\Release\win-super-key.exe).Path
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DSourceExe=$sourceExe" .\installer\win-super-key.iss
+```
+
+Установщик появится в папке `dist`.
+
 ## Сборка
 
 ### Windows (MSVC)

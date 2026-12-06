@@ -251,6 +251,13 @@ LRESULT Tray::handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         return 0;
     }
 
+    if (msg == WM_CLOSE) {
+        if (callbacks_.on_exit) {
+            callbacks_.on_exit();
+        }
+        return 0;
+    }
+
     if (msg == WM_DESTROY) {
         remove_notify_icon();
         return 0;
